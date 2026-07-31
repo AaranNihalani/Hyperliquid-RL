@@ -1,0 +1,30 @@
+name: hyperliquid-rl
+channels:
+  - pytorch
+  - nvidia
+  - conda-forge
+dependencies:
+  - python=3.11
+  - pip
+  # PyTorch (CUDA 12.4 toolkit — compatible with driver CUDA 13.0)
+  - pytorch=2.4
+  - torchvision
+  - pytorch-cuda=12.4
+  # Data
+  - numpy
+  - pandas
+  - scipy
+  # Config
+  - pyyaml
+  # Plotting
+  - matplotlib
+  - seaborn
+  # Utilities
+  - tqdm
+  - jupyter
+  - nbconvert
+  - ipykernel
+  - pip:
+      - gymnasium          # RL environment interface
+      - d3rlpy             # offline RL algorithms (CQL, TD3+BC, BC, AWAC)
+      - omegaconf          # structured config loading

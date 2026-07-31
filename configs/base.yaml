@@ -1,0 +1,37 @@
+experiment:
+  name: base
+  seed: 42
+  device: cuda  # cuda or cpu
+
+data:
+  coins: [BTC, ETH, SOL]
+  date_start: "2025-12-01"
+  date_end: "2025-12-31"
+  order_statuses_dir: data/order_statuses
+  book_diffs_dir: data/book_diffs
+  trades_dir: data/trades
+  mapdir: data/mapdir
+
+env:
+  tick_freq_s: 30          # decision frequency (seconds)
+  max_inventory: 10        # max position in base units
+  inventory_penalty: 1e-4  # lambda for inventory risk
+  spread_penalty: 1e-3     # penalty for quoting too wide
+  transaction_cost_bps: 1.5  # maker fee in basis points
+
+agent:
+  algorithm: CQL           # CQL | TD3BC | BC | AWAC
+  hidden_dims: [256, 256]
+  learning_rate: 3e-4
+  batch_size: 256
+  gamma: 0.99
+  n_steps: 1              # TD steps
+  cql_alpha: 5.0          # CQL conservatism weight
+
+training:
+  n_steps: 100_000
+  eval_interval: 5_000
+  checkpoint_interval: 10_000
+
+output:
+  experiments_dir: experiments
