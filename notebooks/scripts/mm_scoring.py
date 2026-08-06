@@ -197,7 +197,17 @@ for ax, (col, title, log_scale) in zip(axes, heuristics):
     vals = scored[col].dropna()
     if log_scale:
         vals = np.log10(vals[vals > 0])
-    ax.hist(vals, bins=60, color='#2D6A9F', alpha=0.85)
+        bins = 60
+    elif col == 'active_days':
+        # active_days is a small-cardinality integer (3-31) -- a fixed bins=60 doesn't divide
+        # evenly into integer steps, causing bin-aliasing artefacts (some integers land 2 bins
+        # apart, others 3, producing spurious-looking gaps at a ~7-value period). Integer-aligned
+        # bin edges give each distinct value its own bin with no aliasing.
+        lo, hi = int(vals.min()), int(vals.max())
+        bins = np.arange(lo, hi + 2) - 0.5
+    else:
+        bins = 60
+    ax.hist(vals, bins=bins, color='#2D6A9F', alpha=0.85)
     ax.set_title(title)
 ax = axes[7]
 ax.hist(scored['mm_score'], bins=60, color='#B33A3A', alpha=0.85)
