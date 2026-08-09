@@ -49,12 +49,13 @@ COIN = 'BTC'
 CONTRAST_ADDR = '0x5306cb5adfbaf940ce3dba0ac41d903dc70a766e'
 CACHE_PATH = DATA / 'processed' / f'mm_footprint_quotes_{COIN}_{DATE}.parquet'
 
-# Top 3 BTC candidates by mm_score, plus one low-score active taker for contrast.
+# Top 3 BTC candidates by mm_score, plus one contrast address excluded by the quoting-activity
+# floor (quote_uptime == 0 -- never once rested a visible order).
 EXEMPLARS = {
-    '0x4e614a1dc65a06d55203e55ac33b295a068d4684': 'top candidate #1 (score=0.951)',
-    '0xadcbc1f36213b15399e0497508c50a1cda7bf08f': 'top candidate #2 (score=0.945)',
-    '0x1dd4af3383fce2ee4a40d9fb6766cbfcce2ddbce': 'top candidate #3 (score=0.939)',
-    CONTRAST_ADDR: 'contrast: low-score active taker (score=0.342)',
+    '0x4e614a1dc65a06d55203e55ac33b295a068d4684': 'top candidate #1 (score=0.950)',
+    '0x1dd4af3383fce2ee4a40d9fb6766cbfcce2ddbce': 'top candidate #2 (score=0.945)',
+    '0xadcbc1f36213b15399e0497508c50a1cda7bf08f': 'top candidate #3 (score=0.942)',
+    CONTRAST_ADDR: 'contrast: excluded by activity floor (quote_uptime = 0)',
 }
 
 def log(msg):
@@ -132,9 +133,9 @@ for ax, (addr, label) in zip(axes, EXEMPLARS.items()):
 axes[-1].set_xlabel('time (UTC)')
 fig.suptitle(f'Quote Footprint vs. Trade Price — {COIN} {DATE}', fontsize=13, fontweight='bold')
 plt.tight_layout()
-plt.savefig(FIG_DIR / '03_quote_footprint_exemplars.png')
+plt.savefig(FIG_DIR / '05_quote_footprint_exemplars.png')
 plt.close()
-log("  -> saved 03_quote_footprint_exemplars.png")
+log("  -> saved 05_quote_footprint_exemplars.png")
 
 log("")
 log("QUOTE FOOTPRINT COMPLETE")

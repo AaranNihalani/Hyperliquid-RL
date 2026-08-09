@@ -16,6 +16,8 @@
 % --- Figures ---
 \usepackage{graphicx}
 \graphicspath{{/home/aaran/Hyperliquid-RL/notebooks/figures/market_makers/}}
+\usepackage[section]{placeins}  % \FloatBarrier stops figures drifting past a section boundary
+\usepackage{needspace}  % \Needspace forces a page break rather than stranding a section header
 
 % --- Code ---
 \usepackage{listings}
@@ -32,6 +34,12 @@
   commentstyle=\color{midgray}\itshape,
   showstringspaces=false,
 }
+
+% --- Widow/orphan control: strongly discourage a single line being stranded alone at the
+% top or bottom of a page, separated from the rest of its paragraph. ---
+\clubpenalty=10000
+\widowpenalty=10000
+\displaywidowpenalty=10000
 
 % --- Sections ---
 \usepackage{titlesec}
@@ -76,14 +84,15 @@
 
 \section{Motivation}
 
-Albers et al.\ note that Level-4 order data with pseudonymous trader identifiers ``supports classification of the entire trader population into behavioural archetypes: market makers, directional speculators, arbitrageurs, TWAP executors, and others,'' but stop short of doing so. This report addresses the market-maker slice of that classification using a heuristic, no-ground-truth approach: no labels exist in the dataset, so every claim below is validated internally (statistical separation, unsupervised clustering, cross-coin consistency, and visual inspection) rather than against a held-out answer key. The output (a set of high-confidence market-maker addresses) is intended as training data for the offline RL agents (CQL/d3rlpy, \texttt{configs/base.yaml}) that are the project's eventual deliverable, so the emphasis throughout is \emph{reliability of the identified set}, not a complete taxonomy of every archetype.
+Albers et al.\ note that Level-4 order data with pseudonymous trader identifiers ``supports classification of the entire trader population into behavioural archetypes: market makers, directional speculators, arbitrageurs, TWAP executors, and others,'' but stop short of doing so. This report addresses the market-maker subset of that classification using a heuristic, no-ground-truth approach: no labels exist in the dataset, so every claim below is validated internally (statistical separation, unsupervised clustering, cross-coin consistency, and visual inspection) rather than against a held-out answer key. The output (a set of high-confidence market-maker addresses) is intended as training data for the offline RL agents (CQL/d3rlpy, \texttt{configs/base.yaml}) that are the project's eventual deliverable, so the emphasis throughout is \emph{reliability of the identified set}, not a complete taxonomy of every archetype.
 
 \section{Data \& Methodology}
+\label{sec:methodology}
 
 Analysis window: full month (2025-12-01 -- 2025-12-31), all three instruments (BTC, ETH, SOL), computed per (address, coin). Three data sources are joined:
 
 \begin{itemize}
-  \item \texttt{order\_statuses}: every order attempt (open/cancel/fill/reject) with \texttt{userId}, \texttt{oid}, \texttt{isAsk}, \texttt{tifId}, \texttt{orderTypeId}, and \texttt{timestampDiff} (ms since original submission at each event; gives order lifetime for free at cancel/fill).
+  \item \texttt{order\_statuses}: every order attempt (open/cancel/fill/reject) with \texttt{userId}, \texttt{oid}, \texttt{isAsk}, \texttt{tifId}, \texttt{orderTypeId}, and \texttt{timestampDiff} (ms since original submission at each event, yielding order lifetime directly at cancellation or fill).
   \item \texttt{trades}: each fill's two counterparties via \texttt{side\_info} (address, \texttt{oid}, pre-trade position), plus the aggressor side flag.
   \item \texttt{book\_diffs}: \texttt{new}/\texttt{remove}/\texttt{update} events on the visible book, keyed by address and \texttt{oid} directly (no timestamp field; resolved by joining \texttt{oid} back to \texttt{order\_statuses}).
 \end{itemize}
@@ -97,8 +106,8 @@ Seven heuristics are computed per (address, coin) over the month:
 \textbf{Heuristic} & \textbf{Definition} \\
 \midrule
 Post-only / limit usage & fraction of orders with \texttt{tif=Alo} and \texttt{orderType=Limit} \\
-Two-sided coverage & fraction of time with a live resting order on \emph{both} sides simultaneously, from book-diff interval reconstruction \\
-Quote uptime & fraction of time with a live resting order on \emph{either} side \\
+Two-sided coverage & fraction of \emph{quoting} time (time with a live resting order on at least one side) during which both sides were quoted simultaneously, from book-diff interval reconstruction -- conditional on quoting activity, so it measures quoting \emph{style} independently of quoting \emph{uptime} (below) \\
+Quote uptime & fraction of the full observation window with a live resting order on \emph{either} side \\
 Message intensity / lifetime & order actions (new+cancel) per unit active time; median resting duration from \texttt{timestampDiff} at cancel \\
 Maker ratio & fraction of trade volume where passive/resting side (see join rule below) \\
 Inventory turnover ratio & time-average $|\text{position}|$ relative to traded notional; lower = tighter inventory discipline \\
@@ -113,9 +122,62 @@ Each trade's \texttt{side\_info[].oid} is joined back to \texttt{order\_statuses
 The remaining 6.8\% all shared one property: a \texttt{twap\_id} present on the unresolved leg. TWAP execution slices never generate a standalone \texttt{order\_statuses} record at all: confirmed empirically as a clean 100\%/0\% split (\texttt{twap\_id} present on a leg if and only if that leg's \texttt{oid} is absent from \texttt{order\_statuses}). Hyperliquid TWAPs execute via periodic marketable clips rather than resting on the book, so a TWAP-tagged leg is treated as the taker whenever the other leg resolves normally. This recovery was validated, not assumed: the recovered trades were \textbf{100\% consistent} with the aggressor-side rule on both legs, recovering all remaining trades.
 
 \subsection{Activity floor}
+\label{sec:activity-floor}
 
-Addresses with fewer than 50 order events or fewer than 3 active days that month are excluded (ratios are unstable on tiny samples): 149,266 address-coin rows $\to$ 26,329 pass. A further 426 have orders but zero fills all month and are excluded from scoring specifically (no trading behaviour to classify maker/taker on), leaving a \textbf{scored universe of 25,903} address-coin rows.
+Three conditions must all hold for an address-coin pair to enter the scored universe, applied in sequence against the full 149,266-row population (Fig.~\ref{fig:thresholds} plots each against its underlying distribution):
 
+\begin{enumerate}
+  \item \textbf{Order count $\geq$ 50} and \textbf{active days $\geq$ 3} that month: 149,266 $\to$ 28,284 $\to$ 26,329 rows. These specific values are justified empirically below.
+  \item \textbf{Quote uptime $>$ 0}: the address must have rested a visible order on the book at least once. An address that places orders but never once quotes passively cannot be a market maker under any definition, regardless of how many orders or trades it accumulates. 9,282 rows are excluded on this criterion alone (26,329 $\to$ 17,047); \S\ref{sec:clustering} shows why this step matters beyond definitional tidiness.
+  \item \textbf{Has trade data}: 157 further rows have orders but zero fills all month (no maker/taker behaviour to classify) and are dropped, leaving a \textbf{scored universe of 16,890} address-coin rows.
+\end{enumerate}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{01_filtering_thresholds.png}
+\caption{Every threshold in the activity floor above and the final candidate cutoff (\S\ref{sec:threshold}), plotted against its underlying distribution on the relevant population. Order count is shown log-scaled given its heavy right skew (up to $10^5$+); quote uptime shows the excluded population sitting almost entirely at exactly zero, distinct from the continuous distribution of addresses that do quote at least occasionally.}
+\label{fig:thresholds}
+\end{figure}
+
+\paragraph{Justification of the order-count and active-days thresholds.} Table~\ref{tab:floor-orders} and Table~\ref{tab:floor-days} recompute the entire pipeline (percentile ranks, \texttt{mm\_score}, top-3\% cutoff) at alternative floor values and measure candidate-set overlap against the baseline, using the same methodology as \S\ref{sec:weight-sensitivity} applies to the composite weights. The resulting pattern is asymmetric and informative. \emph{Loosening} either floor leaves the candidate set essentially unchanged (100\%/99.6--99.8\% containment): it only admits additional low-quality entries, which the composite score already ranks at the bottom. \emph{Tightening} either floor beyond its current value begins to exclude genuine top-scoring addresses (overlap falls to 49.5\% at an order-count minimum of 150, and to 69.8\% at an active-days minimum of 10): some genuine market makers place comparatively few orders, or trade on comparatively few days, while still scoring highly on every other heuristic (top candidate \#2 in Fig.~\ref{fig:footprint} places only 5,142 quotes on the sample day, against candidate \#3's 761,231). The purpose of the activity floor is narrow: it excludes addresses with too little data to compute stable ratios at all, and is not intended to discriminate on quality, which is the role of the composite score (\S\ref{sec:threshold}). The values 50 and 3 are the tightest thresholds that do not yet exclude any member of the final candidate set; both were relaxed well below their current value with no resulting candidate loss, so they lie safely within this stable region rather than at an arbitrarily chosen boundary.
+
+\begin{table}[h]
+\centering
+\begin{tabular}{@{}rrrrr@{}}
+\toprule
+\textbf{Min.\ order count} & \textbf{Scored universe} & \textbf{Candidates} & \textbf{Overlap w/ baseline} & \textbf{Jaccard} \\
+\midrule
+20                 & 27,108 & 814 & 100.0\% & 0.623 \\
+30                 & 21,940 & 659 & 100.0\% & 0.769 \\
+\textbf{50 (used)} & 16,890 & 507 & 100.0\% & 1.000 \\
+75                 & 13,295 & 399 & 78.7\%  & 0.787 \\
+100                & 11,031 & 331 & 65.3\%  & 0.653 \\
+150                & 8,358  & 251 & 49.5\%  & 0.495 \\
+\bottomrule
+\end{tabular}
+\caption{Candidate-set sensitivity to the order-count floor (active days fixed at 3).}
+\label{tab:floor-orders}
+\end{table}
+
+\begin{table}[h]
+\centering
+\begin{tabular}{@{}rrrrr@{}}
+\toprule
+\textbf{Min.\ active days} & \textbf{Scored universe} & \textbf{Candidates} & \textbf{Overlap w/ baseline} & \textbf{Jaccard} \\
+\midrule
+1                & 17,833 & 535 & 99.6\%  & 0.940 \\
+2                & 17,428 & 523 & 99.8\%  & 0.966 \\
+\textbf{3 (used)}& 16,890 & 507 & 100.0\% & 1.000 \\
+5                & 15,597 & 468 & 92.3\%  & 0.923 \\
+7                & 14,188 & 426 & 84.0\%  & 0.840 \\
+10               & 11,780 & 354 & 69.8\%  & 0.698 \\
+\bottomrule
+\end{tabular}
+\caption{Candidate-set sensitivity to the active-days floor (order count fixed at 50).}
+\label{tab:floor-days}
+\end{table}
+
+\FloatBarrier
 \section{Composite Scoring}
 
 Each heuristic is percentile-ranked within the scored universe and combined into a weighted composite \texttt{mm\_score}:
@@ -130,16 +192,25 @@ Post-only fraction & 0.15 & strong secondary signature \\
 Quote uptime & 0.15 & strong secondary signature \\
 Persistence & 0.10 & continuity distinguishes bots from one-off activity \\
 Inverse inventory turnover & 0.07 & useful but noisier, continuous rather than bimodal \\
-Inverse median lifetime & 0.03 & least cleanly separated of the seven (see \S8) \\
+Inverse median lifetime & 0.03 & least cleanly separated of the seven (see \S\ref{sec:limitations}) \\
 \bottomrule
 \end{tabularx}
 
-\textbf{Weight robustness:} the documented weights and a naive equal-weight version produce a Spearman rank correlation of \textbf{0.894} across the scored universe: the heuristics themselves separate the population; the specific weights are not doing the heavy lifting.
+Percentile-ranking rather than the raw heuristic values is necessary because the seven heuristics differ sharply in distributional shape (Fig.~\ref{fig:heuristics}): maker ratio and post-only fraction are sharply bimodal, with a large near-zero mass and a distinct near-one cluster; two-sided coverage is right-skewed with a substantial zero mass but a longer upper tail; active days is close to uniform with an uptick at 31 for persistent operators; inventory turnover ratio and median order lifetime are continuous, unimodal or bimodal only on a log scale. Combining heuristics on their raw scales would let those with wide numeric ranges dominate the composite regardless of the assigned weight; percentile rank places every heuristic on a common $[0,1]$ scale before the documented weights are applied, and the resulting composite score (bottom right panel of Fig.~\ref{fig:heuristics}) is a single broad, right-skewed distribution rather than an artefact of any one heuristic's scale.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{02_heuristic_distributions.png}
+\caption{Per-heuristic distributions across the scored universe (16,890 rows), full month, all coins. Maker ratio and post-only fraction are sharply bimodal (a large near-zero mass plus a distinct near-one cluster); two-sided coverage (conditional definition) is right-skewed with a substantial zero mass but a longer, more populated upper tail than the unconditional version; active days is roughly uniform with an uptick at 31 (persistent operators); log-inventory-turnover is unimodal and continuous; log-median-lifetime is bimodal; the composite score is a single broad, right-skewed distribution.}
+\label{fig:heuristics}
+\end{figure}
+
+\textbf{Weight robustness:} the documented weights and a naive equal-weight version produce a Spearman rank correlation of \textbf{0.877} across the scored universe. The heuristics themselves separate the population; the specific weights are not the primary source of that separation.
 
 \subsection{Weight sensitivity on candidate-set membership}
 \label{sec:weight-sensitivity}
 
-Rank correlation is a weaker check than asking how many identified market makers actually change. Table~\ref{tab:weights} recomputes the top-2\% candidate set under four alternative weight schemes and reports set overlap directly against the baseline (documented) set.
+Rank correlation is a weaker check than asking how many identified market makers actually change. Table~\ref{tab:weights} recomputes the final candidate set (\S\ref{sec:threshold}) under four alternative weight schemes and reports set overlap directly against the documented-weights baseline.
 
 \begin{table}[h]
 \centering
@@ -147,35 +218,54 @@ Rank correlation is a weaker check than asking how many identified market makers
 \toprule
 \textbf{Weight scheme} & \textbf{n candidates} & \textbf{Overlap w/ baseline} & \textbf{Jaccard} & \textbf{Rank corr.} \\
 \midrule
-Documented (baseline)     & 519 & 100.0\% & 1.000 & 1.000 \\
-Equal weights              & 519 & 87.5\%  & 0.777 & 0.894 \\
-Maker-ratio dominant (0.5) & 519 & 87.1\%  & 0.771 & 0.987 \\
-Two-sided dominant (0.5)   & 519 & 81.7\%  & 0.691 & 0.996 \\
-Drop inventory/lifetime    & 519 & 86.5\%  & 0.762 & 0.981 \\
+Documented (baseline)     & 507 & 100.0\% & 1.000 & 1.000 \\
+Equal weights              & 507 & 87.8\%  & 0.782 & 0.877 \\
+Maker-ratio dominant (0.5) & 507 & 84.6\%  & 0.733 & 0.956 \\
+Two-sided dominant (0.5)   & 507 & 82.6\%  & 0.704 & 0.986 \\
+Drop inventory/lifetime    & 507 & 87.0\%  & 0.770 & 0.985 \\
 \bottomrule
 \end{tabular}
-\caption{Top-2\% candidate set under alternative weight schemes, against the documented-weights baseline.}
+\caption{Final candidate set under alternative weight schemes, against the documented-weights baseline.}
 \label{tab:weights}
 \end{table}
 
-Even under weight schemes that swing a single heuristic's weight to 0.5 (2--7$\times$ its documented value) or drop two heuristics to zero entirely, the candidate set retains \textbf{82--88\% overlap} with the baseline and rank correlation stays $\geq 0.89$. The identified set of high-quality market makers is not an artefact of the specific weights chosen.
+Even under weight schemes that raise a single heuristic's weight to 0.5 (2--7$\times$ its documented value) or drop two heuristics to zero entirely, the candidate set retains \textbf{83--88\% overlap} with the baseline and rank correlation stays $\geq 0.88$. The identified set of high-quality market makers is not an artefact of the specific weights chosen.
 
 \subsection{Heuristic redundancy}
 \label{sec:redundancy}
 
-Fig.~\ref{fig:corr} shows the pairwise Spearman correlation matrix across the seven raw heuristics. The strongest pair is maker ratio and quote uptime (0.76), followed by quote uptime and median lifetime (0.62) and maker ratio and two-sided coverage (0.60) -- all consistent with a single underlying ``continuous passive quoting'' behaviour driving several heuristics at once, as expected. Persistence (active days) is close to uncorrelated with everything else (0.09--0.19), confirming it captures genuinely independent information (operating continuity, not quoting style). Inventory turnover ratio is similarly weakly correlated with the rest (0.06--0.27).
+Fig.~\ref{fig:corr} shows the pairwise Spearman correlation matrix across the seven raw heuristics. The strongest pairs are quote uptime with median lifetime (0.55), two-sided coverage with quote uptime (0.53), and maker ratio with two-sided coverage (0.49) -- all consistent with a single underlying ``continuous passive quoting'' behaviour driving several heuristics at once, as expected, though none of these correlations is strong enough to call the heuristics redundant. Persistence (active days) is close to uncorrelated with everything else (0.02--0.20), confirming it captures genuinely independent information (operating continuity, not quoting style). Inventory turnover ratio is similarly weakly correlated with the rest (0.02--0.27). One pairing merits comment: post-only fraction correlates \emph{negatively} with median lifetime ($-0.22$). Addresses that post-only more aggressively tend to have shorter-lived resting orders, plausibly because posting closer to the touch invites faster cancel/replace cycles.
 
-PCA on the same percentile-rank feature space used for clustering (\S4) quantifies this: PC1 explains \textbf{45.0\%} of variance and loads most heavily on quote uptime (0.558) and maker ratio (0.519), with two-sided coverage next (0.343) -- the ranking is dominated by maker-ratio-like behaviour, though quote uptime loads marginally more than maker ratio itself. PC2 (17.4\%) and PC3 (16.2\%) load on a distinct axis: active days and inventory turnover ratio, largely orthogonal to PC1. Cumulative variance in the first two components is \textbf{62.4\%}, not high enough to suggest the seven heuristics collapse to one or two independent signals; real multidimensional structure remains, consistent with the correlation matrix.
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{04_heuristic_correlation_matrix.png}
+\caption{Spearman correlation matrix across the seven raw heuristics, scored universe. The strongest pairs (quote uptime/median lifetime 0.55, two-sided coverage/quote uptime 0.53, maker ratio/two-sided coverage 0.49) are all moderate, not high; persistence and inventory turnover ratio are both close to independent of everything else, confirming they carry information the other five heuristics do not.}
+\label{fig:corr}
+\end{figure}
 
+PCA on the same percentile-rank feature space used for clustering (\S\ref{sec:clustering}) quantifies this: PC1 explains \textbf{36.3\%} of variance and loads comparably on quote uptime (0.553), maker ratio (0.458), and two-sided coverage (0.432) -- the leading axis reflects continuous, passive, two-sided quoting jointly, not any single heuristic dominating. PC2 (18.7\%) loads on a distinct axis: inventory turnover ratio and median lifetime, largely orthogonal to PC1. Cumulative variance in the first two components is \textbf{54.9\%}, not high enough to suggest the seven heuristics collapse to one or two independent signals; real multidimensional structure remains, consistent with the correlation matrix.
+
+\FloatBarrier
+\Needspace{10\baselineskip}
 \section{Clustering Cross-Check}
+\label{sec:clustering}
 
-KMeans was run on the same percentile-rank feature space for $k=2\ldots6$, with $k$ selected by silhouette score (best: $k=2$, silhouette $=0.303$).
+KMeans was run on the same percentile-rank feature space for $k=2\ldots6$, with $k$ selected by silhouette score (best: $k=2$, silhouette $=0.238$).
 
-$k=2$ splits mostly along the maker-ratio axis rather than jointly capturing two-sided behaviour: roughly 64\% of the scored universe has \emph{exactly zero} two-sided coverage (tied mass), which a coarse two-way partition does not separate cleanly. Silhouette-based model selection prefers the coarser split; clustering here is best read as a validation instrument for the extreme end of the score distribution, not a fine-grained archetype finder.
+The resulting cluster boundary (Fig.~\ref{fig:cluster}, PC1 $\approx 0$) separates on maker ratio, quote uptime, and two-sided coverage jointly: the two clusters' mean percentile ranks differ by a comparable margin on all three (0.34, 0.40, and 0.34 respectively), rather than the split tracking one heuristic far more than the others. This silhouette value (0.238) should be read in context: it is measured \emph{after} the quote-uptime requirement (\S\ref{sec:activity-floor}) has already removed the large degenerate population that would otherwise sit trivially far from the rest of the population on every heuristic simultaneously. A silhouette score computed on an uncleaned population would appear higher purely as a result of that trivial separation, without reflecting a more informative clustering; measured on the genuinely continuous population that remains, 0.238 reflects genuine separation rather than an artificially inflated figure.
 
-That validation is strong where it counts: at a top-2\%-by-\texttt{mm\_score} threshold, \textbf{100\% of candidates fall inside the KMeans ``MM-like'' cluster} (also 100\% at top-10\%, top-5\%, and top-1\% -- see Table~\ref{tab:quantiles}). An unsupervised method that never sees the composite weights independently corroborates the top tier.
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{03_cluster_scatter.png}
+\caption{KMeans cluster cross-check ($k=2$), shown as PC1 vs.\ PC2 from PCA on the same percentile-rank feature space used for clustering (\S\ref{sec:redundancy}) -- a principled 2D summary rather than an arbitrary pair of raw heuristics. PC1 (36.3\% of variance; loads jointly on quote uptime, maker ratio, and two-sided coverage) separates the two clusters cleanly with a near-vertical boundary; PC2 (18.7\%; loads on inventory turnover and median lifetime) is an orthogonal axis the clusters do not split on.}
+\label{fig:cluster}
+\end{figure}
 
+This validation is strongest in the region of the distribution that determines the final candidate set: containment is \textbf{100\% at every tier} of the quantile sweep (Table~\ref{tab:quantiles}). An unsupervised method that never sees the composite weights independently corroborates the entire top of the score distribution, not merely its most extreme point.
+
+\FloatBarrier
 \section{Choosing the Final Threshold}
+\label{sec:threshold}
 
 \begin{table}[h]
 \centering
@@ -184,84 +274,43 @@ That validation is strong where it counts: at a top-2\%-by-\texttt{mm\_score} th
 \textbf{Tier} & \textbf{Rows} & \textbf{Containment} & \textbf{Med.\ maker} & \textbf{Med.\ 2-sided} & \textbf{Total orders} & \textbf{Total trades} \\
 & & \textbf{in cluster} & \textbf{ratio} & \textbf{coverage} & & \\
 \midrule
-Top 10\% & 2,591 & 100\% & 0.763 & 0.133 & 2.49B & 26.7M \\
-Top 5\%  & 1,296 & 100\% & 0.898 & 0.400 & 2.44B & 24.9M \\
-Top 2\%  & 519   & 100\% & 0.996 & 0.428 & 2.10B & 19.0M \\
-Top 1\%  & 260   & 100\% & 0.999 & 0.779 & 1.08B & 11.8M \\
+Top 10\% & 1,689 & 100\% & 0.875 & 0.516 & 2.44B & 25.2M \\
+Top 5\%  & 845   & 100\% & 0.978 & 0.749 & 2.29B & 21.5M \\
+Top 3\%  & 507   & 100\% & 0.996 & 0.764 & 1.87B & 17.4M \\
+Top 2\%  & 338   & 100\% & 0.997 & 0.879 & 1.35B & 14.4M \\
+Top 1\%  & 169   & 100\% & 1.000 & 0.942 & 0.60B & 8.4M \\
 \bottomrule
 \end{tabular}
-\caption{Composite-score quantile sweep. Active days is 31/31 at the median for every tier from top-5\% down.}
+\caption{Composite-score quantile sweep. Median active days is 31/31 (full month) from top-5\% down.}
 \label{tab:quantiles}
 \end{table}
 
-Order and trade volume are heavily concentrated in a small number of dominant addresses: tightening from top-10\% to top-2\% costs only $\sim$16\% of total order volume (2.10B of 2.49B retained) while median maker ratio jumps from 0.763 to 0.996. Since the downstream use is offline RL training data (which wants both volume and quality), \textbf{top 2\% by \texttt{mm\_score}} is adopted as the final candidate set: \textbf{519 address-coin rows, 350 distinct addresses, 2.10B order events, 19.0M trades}, median maker ratio 0.996, active essentially every day of the month.
+Quality saturates well before the available volume is exhausted. Median maker ratio rises sharply from top-5\% to top-3\% (0.978 $\to$ 0.996) at a moderate cost of 19\% of order volume, then changes little from top-3\% to top-2\% (0.996 $\to$ 0.997) while costing a further 28\% of order volume: tightening beyond the top 3\% yields negligible further improvement in quality at a substantial cost in volume. \textbf{Top 3\% by \texttt{mm\_score}} is adopted as the final candidate set: \textbf{507 address-coin rows, 338 distinct addresses, 1.87B order events, 17.4M trades}, median maker ratio 0.996, active every day of the month at the median.
 
-\subsection{Why two-sided coverage stays moderate even for top candidates}
-\label{sec:coverage-moderate}
+Two-sided coverage reaches only a median of 0.764 in this final set, not close to 1.0, for two reasons rather than a measurement flaw. First, it requires \emph{simultaneous} presence on both sides while quoting, a strictly harder bar than either-side presence (quote uptime) or maker ratio. Second, at the volumes observed here (one top candidate placed 761,231 new quotes in a single day, roughly one every 113ms), Hyperliquid's cancel-then-place order mechanics leave a brief gap on one side between every cancellation and its replacement; millions of such sub-millisecond gaps accumulate into a non-trivial fraction of total quoting time. A market maker deliberately pulling one side during a sharp move is also standard risk management, not a defect, so a moderate value well above the population baseline (rather than exactly 1.0) is the expected signature of realistic quoting behaviour.
 
-Two-sided coverage never approaches 1.0, even in the top-1\% tier (median 0.779), for three reasons rather than a measurement flaw. First, it requires \emph{simultaneous} presence on both sides, a strictly harder bar than either-side presence (quote uptime) or maker ratio. Second, the denominator is the full calendar duration the address was active that day, not just the hours it was actually quoting, so any legitimate downtime (bot restarts, funding-interval pauses, deliberate withdrawal during extreme volatility) reduces the ratio even for an excellent market maker. Third, at the volumes observed here (one top candidate placed 761,231 new quotes in a single day, roughly one every 113ms), Hyperliquid's cancel-then-place order mechanics leave a brief gap on one side between every cancellation and its replacement; millions of such sub-millisecond gaps accumulate into a non-trivial fraction of a month. A market maker deliberately pulling one side during a sharp move is also standard risk management, not a defect, so a moderate value well above the population baseline (rather than exactly 1.0) is the expected signature of realistic quoting behaviour.
-
-An alternative, conditional definition of the same heuristic divides by the time the address was quoting \emph{at all} (either side) rather than by the full calendar duration: $\text{both\_ns} / \text{any\_ns}$ rather than $\text{both\_ns} / \text{window\_ns}$. Across the 16,890 address-coin rows with any quoting activity, the two versions are almost perfectly rank-correlated (Spearman \textbf{0.995}), and recomputing \texttt{mm\_score} with the conditional version substituted (same weights) changes the top-2\% candidate set by only 10 rows out of 519 (\textbf{98.1\% overlap}, rank correlation \textbf{1.000} between the two composite scores) -- \emph{who} gets identified is essentially unchanged. The \emph{interpretation} does shift, favourably: restricted to the 519 actual candidates, median two-sided coverage rises from \textbf{0.428} (unconditional) to \textbf{0.669} (conditional) once legitimate downtime is excluded from the denominator (Fig.~\ref{fig:cond-coverage}) -- the top candidates look like considerably better two-sided liquidity providers once idle time is accounted for. The unconditional version is retained as the scored heuristic since it also penalises low uptime overall (an address that is only occasionally active should score lower), which the conditional version by construction cannot capture; both are reported for completeness.
-
-\section{Cross-Coin Consistency}
-
-5,049 addresses are active (scored) in more than one coin. Pairwise \texttt{mm\_score} correlation across coins: BTC--ETH 0.896, BTC--SOL 0.875, ETH--SOL 0.904; an address's MM-ness in one instrument strongly predicts it in another, despite each coin having distinct order flow and price dynamics.
-
-Within the final candidate set, \textbf{106 of the 350} distinct addresses are simultaneously high-quality market makers in more than one coin. Addresses that made top-2\% in one coin but not another still scored a median 0.811 in the coin where they \emph{didn't} qualify (population median: 0.477); near-misses are still clearly MM-like elsewhere, not scattered noise.
-
-\section{Results Figures}
-
-Five figures support the analysis above: per-heuristic distributions (Fig.~\ref{fig:heuristics}), the clustering cross-check (Fig.~\ref{fig:cluster}), quote-footprint exemplars (Fig.~\ref{fig:footprint}), conditional vs.\ unconditional two-sided coverage (Fig.~\ref{fig:cond-coverage}), and the heuristic correlation matrix (Fig.~\ref{fig:corr}).
-
-\clearpage
-\begin{figure}[p]
+\begin{figure}[htbp]
 \centering
-\includegraphics[width=\linewidth]{01_heuristic_distributions_full.png}
-\caption{Per-heuristic distributions across the scored universe (25,903 rows), full month, all coins. Maker ratio, two-sided coverage, and post-only fraction are all sharply bimodal (a large near-zero mass plus a distinct near-one cluster); active days is roughly uniform with an uptick at 31 (persistent operators); log-inventory-turnover is unimodal and continuous; log-median-lifetime is bimodal but less cleanly separated than the others; the composite score itself shows multiple overlapping modes rather than a single clean split, consistent with a spectrum of participant types rather than a strict binary.}
-\label{fig:heuristics}
-\end{figure}
-
-\begin{figure}[p]
-\centering
-\includegraphics[width=\linewidth]{02_cluster_scatter.png}
-\caption{KMeans cluster cross-check ($k=2$), shown as PC1 vs.\ PC2 from PCA on the same percentile-rank feature space used for clustering (see \S\ref{sec:redundancy}) -- a principled 2D summary rather than an arbitrary pair of raw heuristics. PC1 (45.0\% of variance; loads on quote uptime, maker ratio, two-sided coverage) separates the two clusters almost perfectly with a near-vertical boundary; PC2 (17.4\%; loads on active days, inventory turnover) is an orthogonal axis the clusters do not split on. This replaces an earlier version plotted directly on 2 of the 7 raw heuristics, which always looked like a fuzzy blob regardless of whether the underlying 7D clustering was meaningful.}
-\label{fig:cluster}
-\end{figure}
-
-\begin{figure}[p]
-\centering
-\includegraphics[width=\linewidth]{03_quote_footprint_exemplars.png}
-\caption{Quote footprint vs.\ trade price, BTC, 2025-12-15, for three top candidates and one low-score contrast address. Top candidates \#1 and \#2 show continuous, tight two-sided quoting hugging the trade price all day, including through a $\sim$5\% intraday drop around 15:00 UTC. Top candidate \#3 shows genuine two-sided quoting at the touch \emph{plus} a separate, persistent bid-only layer $\sim$10--12\% below market that tracks the crash in parallel: a real pattern, not an artefact, and a concrete illustration of a labelled limitation (\S8): a single address can bundle more than one strategy, or represent a sub-account of a larger operation. The contrast address (\texttt{mm\_score}=0.342) shows 3,784 taker fills tracing the price almost continuously all day, but not a single resting bid or ask quote: a stark, clean negative example.}
+\includegraphics[width=\linewidth]{05_quote_footprint_exemplars.png}
+\caption{Quote footprint vs.\ trade price, BTC, 2025-12-15, for the three top candidates and one contrast address excluded by the quoting-activity floor (\S\ref{sec:activity-floor}). Top candidates \#1 and \#2 show continuous, tight two-sided quoting that closely tracks the trade price throughout the day, including through a $\sim$5\% intraday decline around 15:00 UTC. Top candidate \#3 shows genuine two-sided quoting at the touch \emph{plus} a separate, persistent bid-only layer $\sim$10--12\% below market that tracks the decline in parallel: a real pattern, not an artefact, and a concrete illustration of a labelled limitation (\S\ref{sec:limitations}): a single address can bundle more than one strategy, or represent a sub-account of a larger operation. The contrast address (excluded: \texttt{quote\_uptime}=0) shows 3,784 taker fills tracing the price almost continuously all day, but not a single resting bid or ask quote -- exactly the profile the activity floor is designed to exclude.}
 \label{fig:footprint}
 \end{figure}
 
-\begin{figure}[p]
-\centering
-\includegraphics[width=\linewidth]{04_two_sided_coverage_conditional.png}
-\caption{Two-sided coverage among the 519 top-2\% candidates: unconditional (divided by full calendar duration active) vs.\ conditional (divided by time quoting at all, either side). The conditional version shifts mass toward 1.0, raising the median from 0.428 to 0.669, while barely changing which addresses are identified (98.1\% candidate-set overlap, \S\ref{sec:coverage-moderate}).}
-\label{fig:cond-coverage}
-\end{figure}
+\FloatBarrier
+\section{Cross-Coin Consistency}
 
-\begin{figure}[p]
-\centering
-\includegraphics[width=\linewidth]{05_heuristic_correlation_matrix.png}
-\caption{Spearman correlation matrix across the seven raw heuristics, scored universe. Maker ratio and quote uptime are the most correlated pair (0.76); persistence (active days) and inventory turnover ratio are both close to independent of everything else (0.06--0.27), confirming they carry information the other five heuristics do not.}
-\label{fig:corr}
-\end{figure}
+3,221 addresses are active (scored) in more than one coin. Pairwise \texttt{mm\_score} correlation across coins: BTC--ETH 0.857, BTC--SOL 0.825, ETH--SOL 0.859; an address's MM-ness in one instrument strongly predicts it in another, despite each coin having distinct order flow and price dynamics.
 
-\clearpage
+Within the final candidate set, \textbf{106 of the 338} distinct addresses are simultaneously high-quality market makers in more than one coin. Addresses that made the cut in one coin but not another still scored a median 0.768 in the coin where they \emph{didn't} qualify (population median: 0.475); near-misses are still clearly MM-like elsewhere, not scattered noise.
 
 \section{Limitations}
+\label{sec:limitations}
 
 \begin{itemize}
-  \item \textbf{Pseudonymity / sub-account fragmentation.} A single address may represent an individual, a bot, or a sub-account of a larger operation (Albers et al.). Candidate \#3's dual-layer quote pattern (Fig.\ 3) is a concrete instance: genuine market-making at the touch, bundled with what looks like a separate deep standing-bid strategy under the same address.
+  \item \textbf{Pseudonymity / sub-account fragmentation.} A single address may represent an individual, a bot, or a sub-account of a larger operation (Albers et al.). Candidate \#3's dual-layer quote pattern (Fig.~\ref{fig:footprint}) is a concrete instance: genuine market-making at the touch, bundled with what looks like a separate deep standing-bid strategy under the same address.
   \item \textbf{No ground truth.} Every validation here is internal: statistical separation, clustering agreement, cross-coin consistency, visual inspection. None of it is checked against an external label, since none exists in this dataset.
-  \item \textbf{Possible false positives.} Arbitrage strategies or particularly regular TWAP-adjacent flow could plausibly score moderately on these heuristics without being genuine liquidity providers; the top-2\% cutoff (median maker ratio 0.996) mitigates but does not eliminate this risk.
-  \item \textbf{Weakest heuristics.} Inventory turnover ratio and median order lifetime were the least cleanly separated of the seven (Fig.\ 1) and carry the lowest composite weights (0.07, 0.03) accordingly.
+  \item \textbf{Possible false positives.} Arbitrage strategies or particularly regular TWAP-adjacent flow could plausibly score moderately on these heuristics without being genuine liquidity providers; the top-3\% cutoff (median maker ratio 0.996) mitigates but does not eliminate this risk.
+  \item \textbf{Weakest heuristics.} Inventory turnover ratio and median order lifetime were the least cleanly separated of the seven (Fig.~\ref{fig:heuristics}) and carry the lowest composite weights (0.07, 0.03) accordingly.
 \end{itemize}
-
-\section{Next Steps}
-
-The 350 candidate addresses (519 address-coin rows) are the basis for the next stage: constructing offline RL training data (state-action-reward sequences derived from these addresses' observed quoting and inventory behaviour) for the CQL agent specified in \texttt{configs/base.yaml}.
 
 \end{document}

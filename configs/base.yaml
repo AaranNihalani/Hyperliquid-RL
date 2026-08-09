@@ -16,7 +16,16 @@ market_makers:
   # Analysis window matches data.date_start/date_end and data.coins above.
   min_orders: 50           # activity floor: order_count
   min_active_days: 3       # activity floor: active_days
-  candidate_percentile: 0.98  # top (1 - this) by mm_score = final high-quality candidate set
+  min_quote_uptime: 0      # activity floor: must have rested a visible order at least once
+                           # (quote_uptime > 0) -- excludes addresses that place orders but
+                           # never once quote passively, which cannot be market makers under
+                           # any definition regardless of order/trade volume
+  two_sided_coverage_definition: conditional  # both_ns / any_ns (quoting time), not / window_ns
+                           # (full calendar duration) -- isolates quoting *style* from quoting
+                           # *uptime*, already captured separately by the quote_uptime heuristic
+  candidate_percentile: 0.97  # top (1 - this) by mm_score = final high-quality candidate set;
+                           # quality (median maker ratio) saturates around here on the cleaned
+                           # population while volume is still retained reasonably well
   weights:                # composite mm_score = weighted sum of percentile-ranked heuristics
     maker_ratio: 0.25
     two_sided_coverage: 0.25
