@@ -41,14 +41,15 @@ market_makers:
 env:
   tick_freq_s: 30          # decision frequency (seconds)
   max_inventory: 10        # max position in base units
-  inventory_penalty: 1e-4  # lambda for inventory risk
-  spread_penalty: 1e-3     # penalty for quoting too wide
+  inventory_penalty: 1.0e-4  # lambda for inventory risk (explicit decimal: bare "1e-4" parses as
+                              # a YAML string, not a float, under PyYAML's safe_load)
+  spread_penalty: 1.0e-3     # penalty for quoting too wide (same fix)
   transaction_cost_bps: 1.5  # maker fee in basis points
 
 agent:
   algorithm: CQL           # CQL | TD3BC | BC | AWAC
   hidden_dims: [256, 256]
-  learning_rate: 3e-4
+  learning_rate: 3.0e-4    # explicit decimal: bare "3e-4" parses as a YAML string under safe_load
   batch_size: 256
   gamma: 0.99
   n_steps: 1              # TD steps
