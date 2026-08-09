@@ -1,0 +1,246 @@
+\documentclass[10pt,a4paper]{article}
+
+% --- Layout ---
+\usepackage[margin=2cm, top=2.5cm]{geometry}
+\usepackage{parskip}
+\usepackage{microtype}
+
+% --- Math ---
+\usepackage{amsmath, amssymb, amsthm}
+
+% --- Tables ---
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{tabularx}
+
+% --- Figures ---
+\usepackage{graphicx}
+\graphicspath{{/home/aaran/Hyperliquid-RL/notebooks/figures/order_flow/}}
+\usepackage[section]{placeins}  % \FloatBarrier stops figures drifting past a section boundary
+\usepackage{needspace}  % \Needspace forces a page break rather than stranding a section header
+
+% --- Code ---
+\usepackage{listings}
+\usepackage{xcolor}
+\definecolor{codebg}{gray}{0.93}
+\definecolor{midgray}{gray}{0.40}
+\lstset{
+  basicstyle=\ttfamily\small,
+  backgroundcolor=\color{codebg},
+  frame=single, framerule=0pt,
+  breaklines=true,
+  columns=flexible,
+  keywordstyle=\bfseries,
+  commentstyle=\color{midgray}\itshape,
+  showstringspaces=false,
+}
+
+% --- Widow/orphan control ---
+\clubpenalty=10000
+\widowpenalty=10000
+\displaywidowpenalty=10000
+
+% --- Sections ---
+\usepackage{titlesec}
+\titleformat{\section}{\large\bfseries}{}{0em}{}[\titlerule]
+\titleformat{\subsection}{\normalsize\bfseries}{}{0em}{}
+\titleformat{\subsubsection}{\small\bfseries\itshape}{}{0em}{}
+\titlespacing{\section}{0pt}{1.4ex plus .2ex}{0.5ex}
+\titlespacing{\subsection}{0pt}{0.9ex}{0.3ex}
+\titlespacing{\subsubsection}{0pt}{0.6ex}{0.2ex}
+
+% --- Lists ---
+\usepackage{enumitem}
+\setlist{noitemsep, topsep=2pt, parsep=0pt}
+
+% --- Links ---
+\usepackage{hyperref}
+\definecolor{linkblue}{rgb}{0.08,0.18,0.55}
+\hypersetup{
+  colorlinks=true,
+  urlcolor=linkblue,
+  linkcolor=black,
+  citecolor=midgray,
+}
+
+% --- Header / Footer ---
+\usepackage{fancyhdr}
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{\small\textbf{Order-Flow Regimes on Hyperliquid}}
+\rhead{\small Aaran Nihalani \textbullet\ UCL IFT}
+\cfoot{\small\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\renewcommand{\footrulewidth}{0pt}
+
+\begin{document}
+
+\begin{center}
+  {\LARGE\bfseries Order-Flow Regimes on Hyperliquid: Periodicity, Volatility, and Autocorrelation Structure}
+\end{center}
+\vspace{0.4em}\hrule\vspace{0.8em}
+
+\section{Motivation}
+
+Report 00 identified a high-confidence market-maker candidate set (507 address-coin rows, 338 distinct addresses) using within-month heuristics. Turning that population into training episodes for an offline RL agent requires a further step: characterizing the temporal structure of the market these candidates operate in, so that episode boundaries, regime labels, and state features are grounded in measured properties of the order flow rather than chosen arbitrarily. This report performs that characterization and is the empirical basis for Report 02's environment and training design.
+
+The analysis is scoped to the full market (all trades and order events, BTC/ETH/SOL, full month) rather than to the Report 00 candidate set alone. An RL market-making agent reacts to the order flow the broader market generates, not only to the flow of other identified market makers; further, the candidates were themselves selected for near-continuous two-sided quoting, so their own order-submission pattern is close to flat by construction and would understate the periodicity, volatility clustering, and message-intensity structure the agent will actually experience as its environment.
+
+\section{Data \& Methodology}
+\label{sec:methodology}
+
+Two data sources are used, both read with the existing \texttt{scripts/read\_data.py} utilities: \texttt{trades} (aggressor side, price, size, timestamp) for periodicity, volatility, and order-flow autocorrelation; \texttt{order\_statuses} (timestamp only) for message intensity. Extraction is parallelized across the 31 days of the analysis window with two independent worker pools, sized from measured per-day memory: the trades pass (16 workers, $\approx$2.1GB peak RSS per day-worker for all three coins) and the order-statuses pass (12 workers, $\approx$7.75GB peak RSS per day-worker, reading only the timestamp column). Both were profiled on a single day before the full-month run; combined wall time for the full month across both phases was under four minutes.
+
+Message intensity is defined as the total \texttt{order\_statuses} event count per minute: every open, cancel, fill, and reject record, not only new-order submissions. This is a deliberate choice, not an oversight: it measures total message traffic, i.e.\ the reactive and computational load the limit order book presents to any agent operating in it, which is what matters for environment design. A narrower new-order-arrival-rate measure would understate this by excluding the cancel/replace churn that dominates message counts in practice.
+
+\paragraph{Data-quality note.} The per-minute order-event series contains a small number of simultaneous zero-count gaps: 366 distinct clock-minutes, spread across 6 of the 31 days (2025-12-12, 15, 18, 20, 21, 30), during which \emph{all three coins} independently show exactly zero events. Coincident, exact-zero gaps across three separately-traded instruments are not consistent with a genuine synchronized trading lull; this is far more plausibly a brief gap in the underlying data-capture pipeline (e.g.\ node connectivity) than a market event. In total this affects 1,098 of 134,004 coin-minutes (0.82\%). The effect on each analysis below is assessed inline; none of the reported findings depend on the affected minutes.
+
+\section{Intraday Periodicity}
+\label{sec:periodicity}
+
+Trade notional volume is aggregated into (date, coin, hour) buckets, then averaged across the 31 days to give an hourly profile per coin (mean $\pm$ standard error across days). A Kruskal-Wallis test across the 24 hour-of-day groups tests whether hour has a statistically detectable effect on volume, rather than relying on the visual impression of a diurnal shape:
+
+\begin{center}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+\textbf{Coin} & \textbf{H statistic} & \textbf{p-value} & \textbf{Peak hour (UTC)} & \textbf{Trough hour (UTC)} \\
+\midrule
+BTC & 132.9 & $1.89\times10^{-17}$ & 15:00 (\$285.5M mean) & 06:00 (\$50.8M mean) \\
+ETH & 143.1 & $2.52\times10^{-19}$ & 15:00 (\$161.6M mean) & 07:00 (\$24.4M mean) \\
+SOL & 108.2 & $5.21\times10^{-13}$ & 15:00 (\$32.2M mean)  & 11:00 (\$7.1M mean)  \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+All three coins reject the null of no hour-of-day effect by a wide margin. The peak hour is identical across all three instruments (15:00 UTC, consistent with the US equity session open at 14:30 UTC in December's EST offset plus a ramp-up period, overlapping the European afternoon), and the peak-to-trough ratio is large in every case (BTC 5.62$\times$, ETH 6.63$\times$, SOL 4.55$\times$): this is a substantial effect, not a marginal statistical artifact inflated by the sample size.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{01_intraday_periodicity.png}
+\caption{Hourly notional volume, mean $\pm$ standard error across the 31 days of the sample, per coin. All three instruments share the same peak hour (15:00 UTC) and a broad trough spanning roughly 05:00--11:00 UTC, with tight error bars relative to the diurnal swing.}
+\label{fig:periodicity}
+\end{figure}
+
+\section{Weekly Seasonality}
+\label{sec:seasonality}
+
+Daily total notional volume is grouped by day of week (December 2025 opens on a Monday, giving 5 occurrences of Monday/Tuesday/Wednesday and 4 of Thursday through Sunday within the 31-day window). A Kruskal-Wallis test is run across the 7 day-of-week groups per coin:
+
+\begin{center}
+\begin{tabular}{@{}lrr@{}}
+\toprule
+\textbf{Coin} & \textbf{H statistic} & \textbf{p-value} \\
+\midrule
+BTC & 14.77 & 0.022 \\
+ETH & 14.21 & 0.027 \\
+SOL & 16.93 & 0.010 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+All three coins are nominally significant at the conventional 0.05 level despite only 4--5 observations per weekday. On its own, that is a modest result given the sample size; what makes it more convincing is that the same qualitative pattern appears independently in three separately-traded instruments (Fig.~\ref{fig:seasonality}): weekday volume is roughly flat, Saturday is the clear low point, and Sunday partially recovers. Three independent series agreeing on the same shape is corroborating evidence beyond the raw p-value, the same cross-validation logic used for the candidate-set robustness checks in Report 00. That said, a single month gives no way to rule out the pattern being specific to this particular month rather than a persistent weekly effect; a longer sample would be needed to confirm it holds generally.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{02_weekly_seasonality.png}
+\caption{Daily notional volume by day of week, mean $\pm$ standard error, per coin. All three coins independently show the same weekday-flat, weekend-low shape.}
+\label{fig:seasonality}
+\end{figure}
+
+\section{Volume Troughs and the Natural Day Boundary}
+\label{sec:trough}
+
+Using the same hourly aggregate as Section~\ref{sec:periodicity}, the trough hour is BTC 06:00 UTC, ETH 07:00 UTC, SOL 11:00 UTC. BTC and ETH agree within an hour, consistent with a shared global lull before European trading activity picks up; SOL's trough is several hours later, plausibly reflecting a smaller, more geographically or behaviorally distinct trader base; SOL's trough is also the numerically smallest and least statistically stable of the three (lowest mean volume, largest relative standard error in Fig.~\ref{fig:periodicity}). A single day-boundary hour shared exactly across all three coins is therefore not clean: for per-coin episode design, each coin's own trough is the better choice; where a single shared boundary is required across coins, the BTC/ETH window (06:00--07:00 UTC) is the best available compromise, at the cost of being a worse fit for SOL specifically.
+
+\section{Volatility Regimes}
+\label{sec:volatility}
+
+Hourly realized volatility is computed as the square root of the sum of squared 1-minute log-returns within each hour, using the last observed trade price per minute (forward-filled through minutes with no trades). Each coin's hourly realized-volatility distribution is split into low/medium/high regimes at its own tercile boundaries, rather than an arbitrarily chosen absolute cutoff:
+
+\begin{center}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+\textbf{Coin} & \textbf{Low/med cut} & \textbf{Med/high cut} & \textbf{n (hours)} \\
+\midrule
+BTC & 0.00266 & 0.00428 & 744 \\
+ETH & 0.00365 & 0.00600 & 744 \\
+SOL & 0.00433 & 0.00660 & 744 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+A tercile split is only a meaningful regime axis if regimes persist rather than being scattered noise. This is tested directly: labeling each hour 0/1/2 (low/med/high) in chronological order and computing the lag-1 autocorrelation of that label gives 0.696 (BTC), 0.665 (ETH), and 0.669 (SOL): strongly positive in every case, confirming that volatility regimes cluster in time (an hour's regime strongly predicts the next hour's regime) rather than switching at random. This is the evidence that volatility regime is a meaningful segmentation axis for episode design, not just a post-hoc bucketing of noise.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{03_volatility_regimes.png}
+\caption{Hourly realized volatility distribution per coin, with tercile cut lines marking the low/medium/high regime boundaries. All three distributions are unimodal and right-skewed.}
+\label{fig:volatility}
+\end{figure}
+
+\section{Message Intensity}
+\label{sec:intensity}
+
+Full-month per-minute message intensity (total \texttt{order\_statuses} events per minute, Section~\ref{sec:methodology}) averages 51,687 events/min for BTC (std 39,160, max 536,268), 29,774 for ETH (std 27,595, max 419,492), and 14,332 for SOL (std 10,886, max 135,010). Fig.~\ref{fig:intensity} shows an example day at three smoothing horizons: the raw 1-minute series is noisy on its own, the 10-minute rolling mean tracks regime transitions with some lag, and the 60-minute mean gives the cleanest view of the underlying diurnal trend without over-smoothing away the session transition. The same US-session spike visible in Fig.~\ref{fig:periodicity}'s aggregate is directly visible here in a single day's message traffic, cross-validating the two measurements (independently derived from \texttt{trades} and \texttt{order\_statuses}) against each other. The data-capture gap noted in Section~\ref{sec:methodology} is visible around 12:28--12:46 UTC in this example day; its brief, exact-zero, simultaneous-across-coins signature is consistent with the pipeline-gap explanation given there rather than a genuine trading lull.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{04_rolling_intensity.png}
+\caption{Message intensity (events/min) for 2025-12-15, all three coins, at 1-minute, 10-minute, and 60-minute smoothing. The US-session spike matches Fig.~\ref{fig:periodicity}'s aggregate finding.}
+\label{fig:intensity}
+\end{figure}
+
+\FloatBarrier
+\Needspace{10\baselineskip}
+\section{Order-Flow Autocorrelation and the Natural Regime Timescale}
+\label{sec:acf}
+
+Barone and Lillo (\emph{Trading in the Sunshine or in the Shade}, studying Hyperliquid market impact and adverse selection) use the lag-one autocorrelation of the sign of order flow as their preferred market-level proxy for adverse-selection intensity, chosen specifically because it is close to orthogonal to volatility. Separately, in a different part of the same paper, they fit power-law curves to characterize market-impact decay. This section combines both techniques, which the source paper applies separately, into a single day-by-day protocol: for each (date, coin), the trade-sign autocorrelation function (ACF) is computed over a range of lags in event time (i.e.\ lag measured in number of trades, the standard unit in this literature since it is invariant to the trading-intensity variation documented in Section~\ref{sec:periodicity}), and a power law $\mathrm{ACF}(\ell) \propto \ell^{-\gamma}$ is fit by ordinary least squares in log-log space, over the contiguous range of lags where the ACF stays above the standard significance bound $2/\sqrt{n}$.
+
+The methodology was validated on a single day before scaling to the full month: BTC, 2025-12-15 gives $\gamma = 0.736$ ($R^2 = 0.881$), with the ACF remaining significant out to lag 2,170 (comfortably inside the 5,000-lag ceiling used throughout, confirming the ceiling does not truncate the true decay prematurely). Fig.~\ref{fig:acf-fit} shows this fit directly rather than only its summary statistics: the empirical ACF is linear in log-log space over the fitted range for all three coins, breaking down into noise only once it crosses the significance bound, which is the visual signature of a genuine power-law decay rather than an artefact of the fitting procedure.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{06_acf_fit_example.png}
+\caption{Trade-sign autocorrelation function and fitted power law, 2025-12-15, all three coins, log-log axes. The dashed line is the fitted power law over the significant range; the dotted horizontal line is the significance bound $2/\sqrt{n}$ and the dotted vertical line marks the lag at which the ACF crosses it. ETH and SOL give $\gamma = 0.740$ and $\gamma = 0.750$ respectively on this same day, consistent with the full-month averages reported below.}
+\label{fig:acf-fit}
+\end{figure}
+
+Applied to all 31 days and three coins:
+
+\begin{center}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+\textbf{Coin} & \textbf{Mean $\gamma$} & \textbf{Std} & \textbf{CV} & \textbf{Min} & \textbf{Max} \\
+\midrule
+BTC & 0.733 & 0.136 & 0.186 & 0.427 & 0.927 \\
+ETH & 0.732 & 0.104 & 0.142 & 0.415 & 0.908 \\
+SOL & 0.670 & 0.144 & 0.215 & 0.279 & 0.889 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+A Kruskal-Wallis test across the three coins' 31 daily $\gamma$ values gives $H = 3.92$, $p = 0.141$: the exponent is not statistically distinguishable across BTC, ETH, and SOL, consistent with a shared order-flow persistence mechanism across markets on this exchange, though SOL's slightly lower point estimate and larger coefficient of variation likely reflect its thinner liquidity. Within each coin, the coefficient of variation (0.14--0.22) indicates moderate but not extreme day-to-day variability; Fig.~\ref{fig:gamma} (right panel) shows no systematic drift over the month, and every daily estimate falls within a fairly narrow, literature-consistent band.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{05_gamma_stability.png}
+\caption{Left: distribution of the daily power-law exponent $\gamma$ by coin (31 days each). Right: $\gamma$ over the course of the month, all three coins.}
+\label{fig:gamma}
+\end{figure}
+
+To translate the event-time persistence horizon into a wall-clock quantity usable for episode design, each day's significant-lag count is divided by that day's average trade rate (trades per minute): BTC averages $8.9 \pm 4.2$ minutes (range 3.0--18.2), ETH $12.9 \pm 7.2$ minutes (range 5.1--33.8), SOL $13.3 \pm 13.1$ minutes (range 2.3--60.0). Order-flow memory therefore persists on the order of 10--15 minutes on average across all three instruments. This sets a natural lower bound on regime or episode granularity for Report 02: segmenting the data into windows shorter than this would routinely cut through genuinely autocorrelated structure rather than across it.
+
+\FloatBarrier
+\section{Limitations}
+\label{sec:limitations}
+
+\begin{itemize}
+  \item \textbf{Data-capture gap.} 1,098 of 134,004 coin-minutes (0.82\%) are affected by the simultaneous zero-count gap described in Section~\ref{sec:methodology}, concentrated on 6 of the 31 days. The periodicity and seasonality effects reported here are large and highly significant enough that a sub-1\% data loss cannot plausibly explain them; the autocorrelation/$\gamma$ results are structurally insensitive to such gaps since they are computed in event time rather than wall-clock time.
+  \item \textbf{Weekly seasonality sample size.} Only 31 days of data give 4--5 replicates per day-of-week. The pattern is statistically significant and independently replicated across three coins, but a longer sample would be needed to rule out the specific shape being a one-month idiosyncrasy rather than a persistent weekly effect.
+  \item \textbf{Volume trough is not perfectly cross-coin aligned.} SOL's trough hour diverges from BTC/ETH by several hours (Section~\ref{sec:trough}); any single shared day-boundary convention across coins is an approximation.
+  \item \textbf{Message intensity conflates order types.} The total-event-count definition (Section~\ref{sec:methodology}) intentionally includes cancel/replace churn from the market makers profiled in Report 00 alongside genuine new liquidity supply; it measures environment busyness, not a narrower liquidity-arrival rate.
+  \item \textbf{Persistence-horizon conversion.} The event-time-to-minutes conversion (Section~\ref{sec:acf}) uses each day's nominal 24-hour average trade rate. On the days with the largest capture gaps (e.g.\ 2025-12-30, 333 zero-minutes), this modestly understates the true active-trading-time rate and could bias that day's persistence-minutes estimate; this affects at most a handful of the 31 daily values feeding each coin's mean/std summary.
+\end{itemize}
+
+\end{document}
