@@ -37,7 +37,7 @@ All 6 items done and folded into `reports/tex/00_market-maker-identification.tex
   `reconstruct_subblock_timestamps()` on `ts` before computing intensity or
   the trade-sign ACF.**
 
-## Report 01 status: items 1-6 done, item 7 (AS benchmark) still pending
+## Report 01 status: all 7 items done
 
 Folded into `reports/tex/01_order-flow-regimes.tex` (now 7 pages, new Sections 5-6
 on the trading-day universe and day-level terciles, ACF section extended with the
@@ -69,11 +69,27 @@ Key results Report 02 will consume:
   SOL 14.2±16.9 min (previously 8.9/12.9/13.3). **Use these corrected numbers,
   not the original Report 01 figures, for Report 02's episode-window design.**
 
-**Still pending**: item 7, the Avellaneda-Stoikov rule-based benchmark (fit on
-historical order-arrival intensity, evaluated OOS on the high-volatility
-tercile). Flagged honestly in Report 01's Limitations as not yet implemented.
-This is also needed for Report 02 (as a testing-time benchmark) — do it once,
-reuse in both.
+**Item 7, the Avellaneda-Stoikov benchmark, is done** and written up in
+**Report 02** (§8, `reports/tex/02_training-design.tex`), not Report 01 —
+it's benchmarking/strategy content, out of scope for Report 01's pure-
+characterization charter. Report 01's Limitations bullet points there.
+
+Key results: existing-code search first (per supervisor directive) found
+that most open-source AS implementations only replicate the paper's own
+synthetic simulation; Hummingbot's production `TradingIntensityIndicator`
+was adapted for real-data κ/A calibration. Formulas verified 3 ways (paper,
+mdibo's simulation, Hummingbot's production code — all agree). Caught and
+fixed a real units bug (Report 01's volatility is relative/log-return;
+the AS model needs absolute dollar volatility) via visual inspection of a
+diagnostic plot. OOS results, fit on low/med-vol days and tested on high-vol
+days: **BTC profitable 4/6 days** (spread scale matches Report 00's real-MM
+observation), **SOL loses on 6/6 days** — traced to adverse selection eating
+most of the captured spread (mean capture $0.119 vs mean adverse move $0.089
+in the 60s after each fill), since SOL's fast-decaying fill intensity forces
+an unusually tight spread with little buffer. Scripts:
+`notebooks/scripts/as_calibration_pilot.py`, `as_benchmark_pilot.py`,
+`as_benchmark_full.py`, `as_sol_diagnosis.py`. Results:
+`data/processed/as_benchmark_results.csv`.
 
 ## Report 02 — `02_training-design`
 
@@ -85,5 +101,5 @@ reuse in both.
 | 4 | LOB reconstruction | Build full historical limit-order-book reconstruction (not just the current last-trade mid-price proxy) needed to pretrain AMM-ORL's CNN + self-attention order-book feature extractor |
 | 5 | Data split to prevent leakage | Redesign the split: week 1 = pretrain the order-book feature extractor, weeks 2-3 = RL training, week 4 = testing; exclude festival/holiday days (matches Report 01 item 6) |
 | 6 | Resource monitoring | LOB reconstruction + CNN pretraining are flagged as potentially slow in both preprocessing and training; profile carefully and monitor server resource utilization before committing to full runs |
-| 7 | AS benchmark, testing | Add an Avellaneda-Stoikov rule-based strategy (always quotes at the theoretically optimal spread, assumed filled) as a testing-time performance benchmark (matches Report 01 item 7) |
-| 8 | Search existing implementations | Look for existing open-source code implementing Guo et al.'s (AMM-ORL) system or Avellaneda-Stoikov strategies, to reduce from-scratch implementation burden and keep results consistent with the literature |
+| 7 | AS benchmark, testing | **Done** — see status note above, written up in Report 02 §8 |
+| 8 | Search existing implementations | Done for AS (see above). Still to do for Guo et al./AMM-ORL before building the CNN+attention pretraining pipeline from scratch |

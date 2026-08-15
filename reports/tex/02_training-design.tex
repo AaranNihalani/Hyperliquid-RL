@@ -203,6 +203,58 @@ Scaling this pipeline to all 507 candidate rows across up to 31 days each requir
 The construction script (\texttt{notebooks/scripts/episode\_construction\_full.py}) is written, uses the same validated logic as the pilot, and is parallelized per (date, coin) following the pattern established in \texttt{market\_makers\_full.py} and \texttt{order\_flow\_full.py}. It requires a one-day memory/timing profiling pass (documented in the script's own module docstring) to size its worker count before a full run, exactly as those two earlier scripts were profiled before scaling. Running it is deferred to a dedicated, monitored run rather than attempted inline here.
 
 \FloatBarrier
+\section{Avellaneda-Stoikov Benchmark}
+\label{sec:as}
+
+A rule-based benchmark contextualizes what an RL agent needs to beat. Avellaneda and Stoikov's closed-form optimal-quoting model (\emph{High-frequency trading in a limit order book}, \emph{Quantitative Finance}, 2008) is the standard reference point: it derives, from a stock dealer's expected-utility maximization under inventory risk, the reservation price and spread a risk-averse market maker should quote. Before implementing it, existing open-source code was searched deliberately rather than re-deriving everything from the paper: several academic repositories (mdibo/Avellaneda-Stoikov, 153 stars; fedecaccia/avellaneda-stoikov; erozario123/avallaneda\_MM) each replicate only the paper's own synthetic Monte Carlo simulation, useful for confirming the formulas but not for calibrating against real market data. Hummingbot's production \texttt{avellaneda\_market\_making} strategy does calibrate from live data, and its \texttt{TradingIntensityIndicator} module is adapted here for the one piece that has no ready off-the-shelf equivalent for historical, non-streaming data.
+
+\subsection{Model}
+
+The reservation price and optimal total spread (verified directly against the paper and cross-checked against both Hummingbot's production code and mdibo's independent simulation, all three agreeing exactly) are
+\[
+r_t = \text{mid}_t - q_t \, \eta \, \sigma^2 (T-t), \qquad
+\text{spread}_t = \eta \sigma^2 (T-t) + \frac{2}{\eta}\ln\!\left(1 + \frac{\eta}{k}\right),
+\]
+with $\text{bid}_t = r_t - \text{spread}_t/2$, $\text{ask}_t = r_t + \text{spread}_t/2$. Here $q_t$ is current inventory, $\eta$ is risk aversion, $\sigma$ is price volatility, $T$ the horizon, and $k$ the exponential decay rate of order-arrival intensity with distance from mid ($\lambda(\delta) \propto e^{-k\delta}$). $T$ is set to Report 01's 6:00 UTC trading-day boundary, so inventory risk (and therefore spread) shrinks naturally toward the close, matching the paper's own finite-horizon framing.
+
+\subsection{Calibration}
+
+$\sigma$ uses Report 01's day-level realized volatility (Report 01, Section 6), with one correction caught only by inspecting a diagnostic plot rather than trusting the formula: Report 01's volatility is a relative, log-return measure, while the Avellaneda-Stoikov model assumes an arithmetic Brownian motion in absolute price units ($dS_t = \sigma \, dW_t$). Plugging the relative figure in directly (an initial pass did this) understates both the spread's inventory-risk term and the reservation-price skew by roughly nine orders of magnitude for BTC, invisible in fill counts or inventory bounds alone but obvious once the spread series plotted flat to within $10^{-6}$ USD. The fix converts to an absolute dollar volatility by scaling by a reference price ($\sigma_{\$} = \sigma_{\text{rel}} \times \text{price}$).
+
+$k$ and $A$ (the arrival-intensity scale) are fit by adapting Hummingbot's method: for each historical trade, compute its distance from the prevailing mid-price, bin trades by that distance, sum traded volume per bin, and fit $\lambda(\delta) = A e^{-k\delta}$ by nonlinear least squares (\texttt{scipy.optimize.curve\_fit}, bounded to keep both parameters non-negative, the same numerically robust approach Hummingbot uses rather than a log-linear regression that would need special handling for empty bins). Piloted on BTC, 2025-12-15: $A=4420$, $k=0.148$, $R^2=0.807$, with the near-mid region (where realistic quotes are actually placed) fitting cleanly and the extreme tail decaying slower than pure exponential, consistent with the power-law alternative the original paper itself discusses as a documented alternative to the exponential assumption.
+
+$\eta$ is not estimated from data; it is the strategy's own risk-aversion choice. For BTC it is set to $\eta=10^{-5}$, the value at which the model's own spread at the start of a trading day ($T-t=1$) comes out to \$68.96, closely matching Report 00's observed real-market-maker spread ($\approx$\$65). For ETH and SOL, $\eta$ is scaled by the inverse of each coin's own reference price relative to BTC's ($\eta_{\text{coin}} = \eta_{\text{BTC}} \times \text{price}_{\text{BTC}}/\text{price}_{\text{coin}}$), preserving the same relative risk-aversion level rather than reusing one absolute number across three very different price scales. One genuine finding survives this calibration regardless of $\eta$: the spread's base term, $(2/\eta)\ln(1+\eta/k)$, is bounded above by $2/k$ as $\eta \to 0$ ($\approx$\$13.49 for BTC), well below the $\approx$\$65 real-market-maker spread. The pure inventory-risk model, calibrated on this fill data, prescribes tighter quoting than sophisticated real market makers actually use; this is reported as a finding about the model's fit to this market, not chased away by further tuning.
+
+\subsection{Backtest}
+
+Quotes are recomputed after every individual historical trade, not on a fixed tick: an initial per-tick (30-second) implementation let inventory run to over 100 BTC within a single tick, since many real trades within one window kept crossing a stale, un-skewing quote. This matches the paper's own framing of continuously-updated limit orders, not a design choice made for convenience. A resting quote is treated as filled, for one fixed lot size (0.01 BTC / 0.1 ETH / 2.0 SOL, chosen for roughly comparable notional across coins), whenever a real trade crosses it; this has no order-book queue-priority model, the same simplification already disclosed for the episode pilot in \S\ref{sec:dataset}.
+
+\subsection{Train/test split and out-of-sample results}
+
+Following the same chronological-holdout principle as \S\ref{sec:creditrl}, $k$ and $A$ are fit once per coin on the pooled trades from the low- and medium-volatility-tercile weekdays (Report 01, Section 6), then applied unchanged, together with each specific test day's own $\sigma$, to every high-volatility-tercile day out of sample:
+
+\begin{center}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+\textbf{Coin} & \textbf{Test days} & \textbf{Mean spread} & \textbf{Mean $|q|$} & \textbf{Mean final equity} & \textbf{Profitable days} \\
+\midrule
+BTC & 6 & \$61.55 & 0.017 & \textbf{+\$55.43} & 4/6 (67\%) \\
+ETH & 6 & \$3.83  & 0.033 & $-$\$5.92          & 3/6 (50\%) \\
+SOL & 6 & \$0.20  & 0.010 & \textbf{$-$\$72.23} & 0/6 (0\%) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{13_as_oos_results.png}
+\caption{Out-of-sample mark-to-market equity at end of day, six high-volatility test days per coin. BTC is profitable on 4 of 6 days; SOL loses money on all 6.}
+\label{fig:as-oos}
+\end{figure}
+
+BTC's result is a genuine positive: the calibrated model, evaluated purely out of sample on volatility regimes never used for fitting, is profitable on two-thirds of test days at a spread scale matching real market-maker behaviour. SOL's result is the opposite, and reported as plainly: it loses money on every single test day, with the equity curve never once rising above its starting value on any of the six (minimum equity equals final equity in each case, a monotonic decline all day, not just a negative endpoint). Diagnosing the mechanism on the worst day (2025-12-09): fills are perfectly balanced (259 buy, 259 sell, no directional bias), the mean half-spread captured per fill is \$0.119, but 64.1\% of fills show the mid-price moving further against the position in the following 60 seconds, with a mean adverse move of \$0.089, nearly as large as the spread captured. SOL's fitted $k$ (52.6) is roughly 340$\times$ BTC's (0.155): fill intensity collapses almost immediately with distance from mid, forcing a tight calibrated spread that leaves little buffer against SOL's normal short-term price drift. This is consistent with SOL being flagged as the outlier throughout Reports 00 and 01 (a different trough hour, weaker gamma stability, thinner liquidity); the pure inventory-risk AS model, without an adverse-selection term, does not transfer cleanly to a market this thin.
+
+\FloatBarrier
 \section{Limitations}
 \label{sec:limitations}
 
@@ -213,6 +265,8 @@ The construction script (\texttt{notebooks/scripts/episode\_construction\_full.p
   \item \textbf{Action space omits size.} Only price offsets are modelled; AMM-ORL's action space also controls quoted size, which would require extending Report 00's heuristics (computed on price and presence, not calibrated size-setting) to support.
   \item \textbf{gamma and hidden\_dims are open questions.} Neither CreditRL's nor AMM-ORL's network configuration transfers directly to this project's state dimensionality (Section~\ref{sec:creditrl}); both should be tuned on the validation split (Section~\ref{sec:creditrl}) rather than assumed.
   \item \textbf{Full-scale dataset construction is unrun.} Section~\ref{sec:dataset} scopes and writes, but does not execute, the full 507-candidate construction, given \texttt{book\_diffs}' measured cost. The test split (2025-12-27 -- 2025-12-31) includes 2025-12-30, the day with the largest data-capture gap identified in Report 01; this is disclosed rather than silently excluded.
+  \item \textbf{AS benchmark has no adverse-selection term.} The model (Section~\ref{sec:as}) prices only diffusive inventory risk; SOL's uniform out-of-sample losses trace directly to short-term adverse price drift the model has no mechanism to price in. A model incorporating this (e.g.\ widening the spread with a measured adverse-selection proxy, in the spirit of Barone and Lillo's order-flow-autocorrelation proxy from Report 01) is a natural extension before treating SOL's result as a settled comparison point for the RL agent.
+  \item \textbf{Fixed lot size, no queue priority.} The AS backtest (Section~\ref{sec:as}) fills at a fixed size whenever a real trade crosses the quote, with no order-book queue-priority model, the same simplification already disclosed for the episode pilot.
 \end{itemize}
 
 \end{document}
