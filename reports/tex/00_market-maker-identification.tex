@@ -114,6 +114,8 @@ Persistence & distinct active days out of 31 \\
 \bottomrule
 \end{tabularx}
 
+Barone and Lillo's Hyperliquid study identifies market-making activity through a related but distinct lens: concentration of passive maker-fill volume among a small set of addresses, combined with those addresses filling maker orders on \emph{both} sides of the market (same-direction and opposite-direction relative to a reference metaorder) rather than the one-sided pattern expected from a metaorder being executed passively. This is the same underlying idea as maker ratio and two-sided coverage above, measured differently: their version looks at directional symmetry of realized fills over time, while two-sided coverage looks at simultaneous quoting at each instant, a stricter and more direct signal of market-making intent. No heuristic gap follows from this comparison; two-sided coverage already subsumes what the fill-symmetry measure is a coarser proxy for.
+
 \subsection{Maker/taker join}
 
 Each trade's \texttt{side\_info[].oid} is joined back to \texttt{order\_statuses} to recover that order's \texttt{isAsk}, then cross-checked against the trade's aggressor-side field: for a sell-aggressor trade (\texttt{side='A'}) the taker's own order is \texttt{isAsk=True} and the maker's is \texttt{isAsk=False}; the reverse for \texttt{side='B'}. This resolved 93.2\% of trades directly.
@@ -175,6 +177,17 @@ Three conditions must all hold for an address-coin pair to enter the scored univ
 \caption{Candidate-set sensitivity to the active-days floor (order count fixed at 50).}
 \label{tab:floor-days}
 \end{table}
+
+\subsection{Timestamp granularity}
+\label{sec:timestamp}
+
+Every record in \texttt{order\_statuses} carries a nanosecond-formatted \texttt{ts} field, but the dataset is produced by a blockchain node, and blockchains settle transactions in discrete blocks rather than continuously: it is worth checking directly whether that nanosecond formatting reflects genuine sub-block timing resolution or only the coarser granularity of block production. It is the latter. In one busy hour (BTC, 2025-12-15, 15:00 UTC), 10,221,257 records resolve to only 37,640 distinct \texttt{ts} values, a mean of 271.6 records sharing each exact timestamp (median 143); in a quiet hour the same day (06:00 UTC), 2,050,905 records resolve to 37,336 distinct values, a mean of 54.9 per timestamp (median 28). The gap between consecutive distinct timestamps is essentially identical in both hours (median 83.2ms busy, 88.8ms quiet) despite a 5$\times$ difference in message volume: the timestamp granularity tracks block production, not order-flow intensity, exactly consistent with Albers et al.'s own description of Hyperliquid producing blocks "approximately every 100--200ms."
+
+This does not affect any heuristic in this report: every quantity above is a month-level aggregate (a count, a ratio, a fraction of active days) that is insensitive to sub-block ordering. It does affect any measurement built on fine-grained event timing, most directly the order-flow autocorrelation and message-intensity work in Report 01, where every event tied to one block would otherwise appear artificially simultaneous.
+
+The fix reconstructs plausible sub-block timestamps without inventing information the data does not contain. For a block of $n$ events with a known span to the next distinct block timestamp, $n$ unnormalized $\mathrm{Exponential}(1)$ draws are generated, rescaled to sum exactly to that span, and cumulative-summed into $n$ strictly increasing offsets. This is not an arbitrary smoothing choice: it is the standard construction for the conditional distribution of Poisson-process arrival times given a known count within a known interval, equivalent to $n$ i.i.d.\ $\mathrm{Uniform}(0,\text{span})$ order statistics, so it assumes nothing beyond treating order arrivals as a Poisson process, already the standard assumption behind the message-intensity and autocorrelation work this exists to support. Critically, the original within-block \emph{order} of events (as given in the raw data) is never altered, only the timing between them; only the last block in a file, which has no known next-block span, is left untouched.
+
+The reconstruction was validated on the same busy hour before use: the resulting timestamps are monotonic in the original row order for 100\% of records (order strictly preserved), 10,221,110 of 10,221,257 records (100.0\%) become individually distinguishable where 37,640 were before, and reconstructed values respect the true block span in 37,638 of 37,639 blocks, with the single exception landing exactly on the boundary (off by 0ns, a rounding artifact rather than a violation). A spot check on the largest block (4,161 events, 93.8ms span) confirms the within-block gaps retain the expected exponential shape (ratio of standard deviation to mean 1.000, matching the defining property of i.i.d.\ exponential draws). This reconstruction is implemented once, centrally (\texttt{scripts/reconstruct\_timestamps.py}), for reuse wherever fine-grained timing is needed downstream.
 
 \FloatBarrier
 \section{Composite Scoring}
@@ -260,7 +273,25 @@ The resulting cluster boundary (Fig.~\ref{fig:cluster}, PC1 $\approx 0$) separat
 \label{fig:cluster}
 \end{figure}
 
-This validation is strongest in the region of the distribution that determines the final candidate set: containment is \textbf{100\% at every tier} of the quantile sweep (Table~\ref{tab:quantiles}). An unsupervised method that never sees the composite weights independently corroborates the entire top of the score distribution, not merely its most extreme point.
+This validation is strongest in the region of the distribution that determines the final candidate set: containment is \textbf{100\% at every tier} of the quantile sweep (Table~\ref{tab:quantiles}). An unsupervised method that never sees the composite weights independently corroborates the entire top of the score distribution, not merely its most extreme point. Fig.~\ref{fig:cand-cluster} makes this concrete: the 507 final candidates sit almost entirely within the MM-like cluster's densest corner (high PC1, high PC2), not scattered across it.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.75\linewidth]{08_candidates_on_clusters.png}
+\caption{The same KMeans clustering as Fig.~\ref{fig:cluster}, with the final top-3\% candidate set (Table~\ref{tab:quantiles}) outlined. The candidates cluster tightly in the upper-right corner of the MM-like cluster rather than spreading across it, foreshadowing the finer sub-structure HDBSCAN resolves below.}
+\label{fig:cand-cluster}
+\end{figure}
+
+\paragraph{HDBSCAN cross-check.} KMeans forces every point into one of exactly $k$ clusters, so a 2-cluster result is not itself evidence that two natural groups exist; it is only ever the answer KMeans is permitted to give. HDBSCAN, a density-based method with no fixed cluster count and an explicit ``noise'' label for points that belong to no dense region, provides an independent check that is not subject to that constraint. Run on the same percentile-rank feature space (\texttt{min\_cluster\_size}=50, \texttt{min\_samples}=10), it does \emph{not} recover a clean two-cluster split: it finds 8 clusters plus a noise population of 1,739 rows (10.3\% of the scored universe). The result is qualitatively stable across a range of parameter choices (5--14 clusters, 7--14\% noise, swept over \texttt{min\_cluster\_size}$\in\{25,50,100,150\}$): a clean bimodal split never appears at any setting tried.
+
+The finding is more informative than a simple pass/fail on ``two clusters.'' One small, dense sub-cluster (145 rows, mean \texttt{mm\_score} 0.889) sits at the extreme high-quality corner of the feature space and accounts for the single best-scoring pocket HDBSCAN finds; several smaller dense pockets nearby (clusters of 70--200 rows, mean \texttt{mm\_score} 0.72--0.82) capture further high-quality sub-groups. But the majority of the 507 final candidates, 58.6\%, fall in HDBSCAN's noise category rather than any dense cluster: high-\texttt{mm\_score} addresses that are real and correctly ranked, but not packed closely enough together in feature space to register as their own density region. Fig.~\ref{fig:hdbscan} shows this directly. This is consistent with, not contrary to, the composite-score methodology this report uses: KMeans's own silhouette score (0.238) already signalled that the population is more continuous than sharply bimodal, and a percentile-rank threshold is the appropriate tool for a population whose quality varies on a continuous gradient rather than splitting into a categorically separate class. Had HDBSCAN found the final candidates neatly packed into one or two dense clusters, that would have been surprising given the silhouette evidence already in hand; finding instead a small dense elite core plus a diffuse, still genuinely high-scoring periphery is the expected picture, not a failure of the check.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.75\linewidth]{09_hdbscan_scatter.png}
+\caption{HDBSCAN cross-check on the same PC1/PC2 space as Fig.~\ref{fig:cluster}, with the final candidate set outlined. Small, dense sub-clusters (dark red/purple/pink/grey/olive, upper right) capture the extreme high-quality corner; the majority of final candidates fall in the large noise population (near-white) rather than any single dense cluster, reflecting a continuous quality gradient rather than a sharp categorical boundary.}
+\label{fig:hdbscan}
+\end{figure}
 
 \FloatBarrier
 \section{Choosing the Final Threshold}
