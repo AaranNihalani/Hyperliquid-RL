@@ -89,40 +89,42 @@ Report 00 produced a validated population of 507 high-confidence market-maker ad
 
 Each episode is one candidate's activity on one calendar day: up to 31 episodes per (address, coin) row in the Report 00 candidate set, rather than one long episode spanning the whole month. This follows AMM-ORL's own dataset construction, which treats each trading day as an independent unit for training and evaluation.
 
-The day boundary itself is set by Report 01's volume-trough finding rather than UTC midnight: BTC and ETH episodes reset at their shared 06:00--07:00 UTC trough window, and SOL episodes reset at its own 11:00 UTC trough. This is a substantive choice, not a formality: the trough is the period of lowest trading activity and (by construction, since volatility regimes persist per Report 01 Section~6) the likeliest point at which a market maker's inventory and quoting behaviour are least disturbed by an arbitrary cut. Resetting episodes at UTC midnight instead would, on average, cut through a period of comparatively higher activity for all three coins.
+The day boundary itself is set by Report 01's volume-trough finding rather than UTC midnight: all three coins' episodes reset at \textbf{6:00 UTC}, the boundary Report 01 ultimately adopts as a single universal cut rather than a per-coin one (an earlier draft of this report used BTC/ETH's shared trough with a separate 11:00 UTC cutoff for SOL specifically; Report 01's own analysis judges the small fit cost for SOL worth paying for the comparability a single boundary gives across coins, so that SOL-specific cutoff is dropped here too). This is a substantive choice, not a formality: the trough is the period of lowest trading activity and (by construction, since volatility regimes persist per Report 01 Section 7) the likeliest point at which a market maker's inventory and quoting behaviour are least disturbed by an arbitrary cut. Resetting episodes at UTC midnight instead would, on average, cut through a period of comparatively higher activity for all three coins.
 
 \section{Rolling-Feature Window}
 \label{sec:window}
 
-Several state features (Section~\ref{sec:state}) require a trailing lookback window: recent volatility and recent order-flow intensity. This window is set per coin to Report 01's measured order-flow persistence horizon rather than a round number: 9 minutes for BTC, 13 minutes for ETH, 13 minutes for SOL (Report 01, Section~8, mean persistence-minutes per coin). Using a shorter window would routinely describe the state using a period over which the underlying order flow has not yet forgotten its own recent history, per Report 01's finding that autocorrelation remains significant out to this horizon on average; a substantially longer window would smooth over genuine regime transitions that Report 01 Section~6 showed persist with lag-1 autocorrelation of only 0.67--0.70, i.e.\ regimes do change within an hour with some regularity.
+Several state features (Section~\ref{sec:state}) require a trailing lookback window: recent volatility and recent order-flow intensity. This window is set per coin to Report 01's measured order-flow persistence horizon rather than a round number: 10.4 minutes for BTC, 13.6 minutes for ETH, 14.2 minutes for SOL (Report 01, Section 9, ceiling-corrected mean persistence-minutes per coin). Using a shorter window would routinely describe the state using a period over which the underlying order flow has not yet forgotten its own recent history, per Report 01's finding that autocorrelation remains significant out to this horizon on average; a substantially longer window would smooth over genuine regime transitions that Report 01 Section 7 showed persist with lag-1 autocorrelation of only 0.67--0.70, i.e.\ regimes do change within an hour with some regularity.
 
 \Needspace{10\baselineskip}
 \section{State, Action, and Reward Design}
 \label{sec:state}
 
-AMM-ORL's state space uses two feature groups: an order-book feature (extracted via a pre-trained CNN/self-attention network in their setup) and an agent feature (inventory, time). The wider literature they review includes a simpler, fully handcrafted alternative (Spooner et al.'s spread, price-movement, and order-imbalance features, and Zhong et al.'s handcrafted volatility and mid-price-movement features), which does not require a pre-trained feature extractor. Given the scope of this project, the handcrafted variant is adopted:
+AMM-ORL's state space uses two feature groups: an order-book feature, extracted via a pre-trained CNN/self-attention network over the raw limit order book, and an agent feature (inventory, time). This is now adopted as the primary design, not the simplified fallback: AMM-ORL is the most recent, most directly comparable paper available, and design fidelity to it is preferred over convenience wherever the data supports it. The wider literature it reviews includes a simpler, fully handcrafted alternative (Spooner et al.'s spread, price-movement, and order-imbalance features; Zhong et al.'s handcrafted volatility and mid-price-movement features); that alternative is retained only as a secondary benchmark design (below), not the primary state space.
 
 \begin{center}
 \begin{tabularx}{\linewidth}{@{}lX@{}}
 \toprule
 \textbf{Group} & \textbf{Features} \\
 \midrule
-Market (handcrafted) & recent volatility, recent order-flow intensity (both over the Section~\ref{sec:window} window), recent mid-price return \\
+Order book (primary) & 10-price-level depth snapshot per side (bid/ask price and volume at each level, 40 values), encoded by a CNN front end plus self-attention over the time axis, adapted from DeepLOB's architecture (Zhang, Zohren \& Roberts, IEEE Trans.\ Signal Processing 2019) -- the closest openly available reference implementation of the CNN-over-LOB-depth design AMM-ORL's own state encoder builds on \\
 Agent & inventory, time elapsed since episode start \\
-Calendar / regime & hour of day, day of week (CreditRL precedent: both are explicit state features in its auto-loan state vector), volatility regime label (Report 01 Section~6 tercile cuts) \\
+Calendar / regime & hour of day, day of week (CreditRL precedent), volatility regime label (Report 01 Section 7 tercile cuts) -- an addition beyond AMM-ORL's base two groups, justified independently by Report 01 rather than folded into the primary design silently \\
 \bottomrule
 \end{tabularx}
 \end{center}
 
-Every one of these was shown in Report 01 to carry real signal, not noise: intraday hour ($p<10^{-12}$ for all three coins), volatility regime (persists with lag-1 autocorrelation 0.67--0.70), and day of week (nominally significant, $p=0.01$--$0.03$, flagged there as a modest result). Day of week is retained as a feature despite that caveat because CreditRL's own state vector includes it as a matter of course, and the cost of including a weak feature in a state vector is materially lower than the cost of retaining a threshold in a filtering rule (Report 00's concern), so the bar for inclusion here is lower.
+The calendar/regime group is retained from the earlier handcrafted design because Report 01 validated each one directly, not because it was convenient to keep: intraday hour ($p<10^{-12}$ for all three coins), volatility regime (persists with lag-1 autocorrelation 0.67--0.70), and day of week (nominally significant, $p=0.01$--$0.03$, flagged there as a modest result). The handcrafted market features used previously (recent volatility, recent order-flow intensity, recent mid-price return) are dropped from the primary design: a CNN/attention encoder over the raw depth snapshot should recover comparable information directly from the book itself, and keeping both would blur which state design is actually being evaluated.
 
 \textbf{Action space.} Continuous, two-dimensional, following AMM-ORL's Avellaneda-Stoikov-inspired design: a bid offset and an ask offset from the mid-price. AMM-ORL's action space additionally controls quoted size; this is deferred here (Limitations) since Report 00's heuristics were computed on quote presence and price, not on a validated size-setting policy.
 
-\textbf{Reward.} AMM-ORL decomposes reward into five components (trading PnL, holding PnL with an asymmetric dampening term, an open/close shaping term, an inventory penalty, and a spread penalty). \texttt{configs/base.yaml} already defines three of the necessary coefficients (\texttt{inventory\_penalty}, \texttt{spread\_penalty}, \texttt{transaction\_cost\_bps}), so the reward used here restricts to the subset directly expressible from those three, plus the trading and holding PnL terms common to both AMM-ORL and standard market-making formulations:
+\textbf{Reward.} AMM-ORL decomposes reward into five components (trading PnL, holding PnL with an asymmetric dampening term, an open/close shaping term, an inventory penalty, and a spread penalty). \texttt{configs/base.yaml} defines three of the necessary coefficients (\texttt{inventory\_penalty}, \texttt{spread\_penalty}, \texttt{transaction\_cost\_bps}); the two missing ($\eta$ for dampening, an open/close weight) are no longer left out by default now that AMM-ORL is the primary design: AMM-ORL's own reported experimental values ($\eta=0.99$, following their notation, not to be confused with the AS benchmark's risk-aversion $\eta$ in Section~\ref{sec:as}) give a literature-grounded starting point rather than an invented one, to be tuned on the validation slice (Section~\ref{sec:split}) rather than assumed fixed:
 \[
-r_t = \text{TP}_t + \text{HP}_t - \lambda_{\text{inv}} \cdot \text{Inv}_t^2 - \lambda_{\text{spread}} \cdot \text{Spread}_t - \frac{\text{bps}}{10^4} \cdot \text{Notional}_t,
+r_t = \text{TP}_t + \text{DP}_t + \text{OCR}_t - \lambda_{\text{inv}} \cdot \text{Inv}_t^2 - \lambda_{\text{spread}} \cdot \text{Spread}_t - \frac{\text{bps}}{10^4} \cdot \text{Notional}_t,
 \]
-where $\text{TP}_t$ is realized trading PnL from fills in the tick, $\text{HP}_t = \text{Inv}_{t-1}(p_{m,t} - p_{m,t-1})$ is mark-to-market holding PnL (AMM-ORL's definition, unchanged), and the quadratic inventory penalty and linear spread penalty match the functional form of AMM-ORL's IP and SP terms exactly, using $\lambda_{\text{inv}} = $ \texttt{inventory\_penalty} and $\lambda_{\text{spread}} = $ \texttt{spread\_penalty} in place of AMM-ORL's own threshold-gated coefficients. AMM-ORL's dampening and open/close terms are not included, since the config does not currently define the extra hyperparameters ($\eta$, an open/close weight) they require; this is flagged in Limitations as a candidate extension rather than adopted without a config-level justification.
+where $\text{TP}_t$ is realized trading PnL from fills in the tick, $\text{DP}_t = \text{HP}_t - \max(0, \eta \cdot \text{HP}_t)$ is AMM-ORL's asymmetrically-dampened holding PnL ($\text{HP}_t = \text{Inv}_{t-1}(p_{m,t}-p_{m,t-1})$, dampened rather than used raw so a single large favourable price move cannot dominate the reward the way an undampened holding term would), $\text{OCR}_t$ is AMM-ORL's open/close term (rewards moving inventory away from zero when flat, and back toward zero when not), and the quadratic inventory penalty and linear spread penalty match AMM-ORL's IP/SP functional form using $\lambda_{\text{inv}}=$ \texttt{inventory\_penalty} and $\lambda_{\text{spread}}=$ \texttt{spread\_penalty} in place of their threshold-gated coefficients.
+
+\textbf{Secondary benchmark design.} A second, handcrafted-feature agent is trained alongside the primary AMM-ORL design, not instead of it, to give the eventual comparison a second reference point beyond the Avellaneda-Stoikov rule-based benchmark (Section~\ref{sec:as}). Its state substitutes the CNN/attention order-book encoding with the handcrafted market features used in the earlier draft of this design (recent volatility, recent order-flow intensity, recent mid-price return, all already validated against Report 01), keeping the same agent and calendar/regime groups, action space, and reward. This isolates one variable, the state encoder, rather than changing the whole pipeline, so any performance gap between the two agents can be attributed to the order-book representation specifically.
 
 \Needspace{10\baselineskip}
 \section{Algorithm Choice}
@@ -161,23 +163,51 @@ hidden\_dims          & [256, 256] & [64, 64, 64, 64] & differs \\
 
 Four of six compared parameters match CreditRL's validation-tuned values exactly. This is strong existing evidence for the current config, not something to second-guess without cause; \texttt{gamma} and \texttt{hidden\_dims} are flagged as open tuning questions rather than errors, since CreditRL's state dimensionality (roughly 16 features, mostly categorical or slowly varying) differs substantially from the state design in Section~\ref{sec:state}, and AMM-ORL uses a materially deeper network (a full CNN/self-attention feature extractor) for its order-book component, so neither paper's exact network shape transfers directly.
 
-\subsection{Train/val/test split}
+\subsection{Pretrain/train/test split}
+\label{sec:split}
 
-CreditRL uses a chronological, not randomly shuffled, split: train on the earliest data, validate on a middle slice (used only for hyperparameter selection), test on the most recent slice, with roughly 85\% / 3\% / 11\% of observations in each split respectively. The chronological principle is adopted directly here, since it is the correct protocol whenever a policy will be deployed forward in time relative to its training data and matters more, not less, given Report 01's finding of real day-of-week and volatility-regime structure that a random shuffle would otherwise let leak across splits. The exact proportions are not copied verbatim: CreditRL's validation slice is a single calendar month out of roughly two years of data, whereas the present dataset spans only 31 days in total, so a proportionally-sized validation slice would be under two days, too short to span even one full weekly cycle. Instead:
+CreditRL's chronological-holdout principle (train on the earliest data, evaluate on later data, never shuffle) is retained, but the split itself is redesigned around a constraint CreditRL does not have: pretraining the LOB feature extractor (Section~\ref{sec:state}, AMM-ORL's CNN/self-attention encoder) on the same data used to train the RL policy would leak information from the policy's own training distribution into its input representation. The two stages need disjoint, chronologically-ordered data, not just the policy itself.
+
+The professor's own suggested structure (first week to pretrain the order-book predictor, the two middle weeks for RL training, the last week for testing, excluding festivities) maps directly onto Report 01's 19-day clean weekday universe (weekends and the three festival days already excluded, Report 01 Section 6), since that universe happens to fall into almost exactly four calendar weeks:
 
 \begin{center}
 \begin{tabular}{@{}lll@{}}
 \toprule
-\textbf{Split} & \textbf{Dates} & \textbf{Share} \\
+\textbf{Stage} & \textbf{Dates} & \textbf{n days} \\
 \midrule
-Train & 2025-12-01 -- 2025-12-21 (21 days) & 68\% \\
-Validation & 2025-12-22 -- 2025-12-26 (5 days) & 16\% \\
-Test & 2025-12-27 -- 2025-12-31 (5 days) & 16\% \\
+Pretrain (LOB encoder) & 2025-12-01 -- 12-05 (week 1) & 5 \\
+RL train & 2025-12-08 -- 12-19 (weeks 2--3) & 10 \\
+RL validation & last day of each RL-train week (12-12, 12-19) & (2 of the 10, held out within) \\
+Test & 2025-12-22, 23, 26, 29 (week 4+, festivals excluded) & 4 \\
 \bottomrule
 \end{tabular}
 \end{center}
 
-Both validation and test slices span a full 5-day window, so each includes at least one weekend day and multiple volatility regimes, rather than risking an unrepresentative single day. This does mean the test split includes 2025-12-30, the day with the largest single data-capture gap identified in Report 01 (333 zero-minutes); this is noted in Limitations rather than excluded, since Report 01 already established the gap does not materially bias aggregate statistics and excluding it here would reintroduce exactly the kind of undocumented, ad hoc data removal this project has avoided throughout.
+The RL-train block is itself split for hyperparameter selection, following the same principle rather than introducing a new one: the last day of each of its two constituent weeks (12-12 and 12-19) is held out as a validation slice, chronologically latest within the block rather than randomly sampled, so hyperparameter tuning still only ever looks forward from what it is evaluated on. The test week is touched exactly once, for final evaluation, and is genuinely disjoint in time from every day used anywhere in training.
+
+\subsection{Volatility-regime ablation}
+\label{sec:vol-ablation}
+
+Report 01's day-level volatility terciles (Report 01 Section 6) let the split above be checked for a property it was not explicitly designed around: whether every stage actually sees all three volatility regimes. It does not. Applying the tercile labels to each stage's own dates (per coin, since a day's regime is not the same across coins) shows the test week is volatility-homogeneous:
+
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Date} & \textbf{BTC / ETH / SOL tercile} & \\
+\midrule
+2025-12-22 & low / low / low & \\
+2025-12-23 & low / low / low & \\
+2025-12-26 & low / low / low & \\
+2025-12-29 & low / low / low & \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+All four test days fall in the low tercile for all three coins, with no exceptions. This is a direct consequence of the test week landing immediately after the festival period excluded in Report 01 (Section 5): the days immediately surrounding Christmas and New Year are quiet on both sides of the cut. A single trained policy evaluated only on the test week therefore cannot support any claim about performance under medium- or high-volatility conditions, regardless of how it performs there; the test split as currently defined can only speak to the low-volatility regime.
+
+The RL-train block does not have this problem: applying the same per-coin labelling, its ten days span all three terciles for every coin (e.g.\ BTC: 2 low, 5 med, 3 high; SOL: 1 low, 4 med, 5 high), so regime diversity exists in the block being trained on, just not in the block being tested on. The two days already held out for hyperparameter validation (12-12, 12-19) happen to be low and medium tercile respectively for all three coins, missing high, purely as a side effect of choosing "last day of each week" rather than choosing by regime.
+
+The ablation this motivates: rather than accept the test week's homogeneity as a blind spot, extend the RL-train block's internal validation slice (already disjoint from both pretrain and test by construction) to guarantee at least one held-out day per volatility tercile per coin, selected using Report 01's precomputed labels rather than arbitrarily, and report the trained policy's mean reward broken out by regime on that extended slice. This adds at most one extra held-out day per coin beyond the two already reserved, stays entirely within the RL-train block's own chronological bounds (so the leakage-prevention structure in Section~\ref{sec:split} is unaffected), and is the only way, given this project's specific 19-day clean-day universe, to say anything evidence-based about regime-dependent performance; the test week alone cannot. This ablation is designed but not run: it depends on the full-scale training dataset (Section~\ref{sec:dataset}), which is itself scoped but not yet executed.
 
 \FloatBarrier
 \section{Final Training Dataset}
@@ -201,6 +231,17 @@ Fig.~\ref{fig:pilot}'s reward panel shows a coherent economic story, not an arbi
 Scaling this pipeline to all 507 candidate rows across up to 31 days each requires reconstructing every candidate's resting quotes from \texttt{book\_diffs}, the heaviest raw data source in this project (flagged as such from the earliest project planning). Unlike \texttt{order\_statuses}, which stores a fixed-width binary record and supports reading a subset of columns, \texttt{book\_diffs} is stored as JSON lines: every field must be fully parsed before any column can be dropped, and there is no equivalent fast path. A direct measurement bears this out: reading and filtering a single hour of \texttt{book\_diffs} for one coin against the $\sim$183 BTC candidate addresses did not complete in under seven minutes. The full construction (31 days $\times$ 3 coins $\times$ 24 hours, filtered against up to 188 candidate addresses per coin) is therefore the single most expensive step in the whole project pipeline and was not run as part of this report.
 
 The construction script (\texttt{notebooks/scripts/episode\_construction\_full.py}) is written, uses the same validated logic as the pilot, and is parallelized per (date, coin) following the pattern established in \texttt{market\_makers\_full.py} and \texttt{order\_flow\_full.py}. It requires a one-day memory/timing profiling pass (documented in the script's own module docstring) to size its worker count before a full run, exactly as those two earlier scripts were profiled before scaling. Running it is deferred to a dedicated, monitored run rather than attempted inline here.
+
+\subsection{Order-book reconstruction for CNN/attention pretraining}
+\label{sec:lob}
+
+The primary state design (Section~\ref{sec:state}) needs a pretraining corpus of order-book depth snapshots for AMM-ORL's CNN/self-attention encoder, not just the last-trade proxy used in the pilot above: DeepLOB's standard 10-level format (bid/ask price and aggregated volume at each of the top 10 price levels per side, 40 values per snapshot). \texttt{book\_diffs} has no per-row timestamp and its \texttt{remove} events carry no size at all (only \texttt{new} and \texttt{update} do), so the book is reconstructed with a live per-order state machine: a dictionary of each currently-resting order's size, updated on \texttt{new}/\texttt{update} and consumed on \texttt{remove}, aggregated into per-price-level totals.
+
+Mechanics were validated first on a single quiet hour (2025-12-15, 06:00--07:00 UTC, BTC): 1,742,637 rows processed in 6.9s, zero crossed-book violations (best bid $\geq$ best ask) across 20 evenly-spaced checkpoints, book depth growing smoothly from an empty book to 705--750 resting price levels per side, and best bid/ask tracking a plausible \$89{,}450--\$89{,}860 range throughout the hour.
+
+Scaling this to a full day surfaced a real bug, not just a scale-up of the same validated code: an earlier version resolved each row's wall-clock time by joining \texttt{new}-event \texttt{oid}s back to \texttt{order\_statuses} (the same join already used in Section~\ref{sec:dataset}'s pilot). Over a full day this timestamp lookup fails often enough (e.g.\ for orders resting from before the trading day's start, whose own \texttt{new} event falls outside the day's data) that the running wall-clock estimate would freeze for extended stretches while book mutations kept being applied underneath it; once a resolvable timestamp finally arrived, a burst of ticks were all stamped from whatever book state existed at that moment. A full-day BTC profiling run under this version showed 2{,}186 of 2{,}880 ticks (75.9\%) with a crossed book, always by a negligible residual size (as small as 0.0001 of a coin) on the crossing side: not book-state corruption, a snapshot-timing artefact traceable to the freeze. The fix drops the \texttt{order\_statuses} join entirely and linearly interpolates wall-clock time across each hour-file's own row range instead (row $i$ of $n$ in the hour-6 file is assigned $06\text{:}00 + \frac{i}{n}\cdot 1\text{h}$): each hour-file inherently spans exactly one wall-clock hour by construction, so this cannot freeze, and it matches the same row-order-is-chronological assumption the one-hour pilot already validated; catching this before it reached the pretraining corpus rather than after is exactly why the profiling step exists.
+
+A corrected full-day profiling run was in progress at the time of writing; the full construction (5 pretrain-week days $\times$ 3 coins, following \texttt{notebooks/scripts/lob\_reconstruction\_full.py}) is scoped and pilot-validated but, like the episode dataset above, not yet executed at scale.
 
 \FloatBarrier
 \section{Avellaneda-Stoikov Benchmark}
@@ -238,9 +279,9 @@ Following the same chronological-holdout principle as \S\ref{sec:creditrl}, $k$ 
 \toprule
 \textbf{Coin} & \textbf{Test days} & \textbf{Mean spread} & \textbf{Mean $|q|$} & \textbf{Mean final equity} & \textbf{Profitable days} \\
 \midrule
-BTC & 6 & \$61.55 & 0.017 & \textbf{+\$55.43} & 4/6 (67\%) \\
-ETH & 6 & \$3.83  & 0.033 & $-$\$5.92          & 3/6 (50\%) \\
-SOL & 6 & \$0.20  & 0.010 & \textbf{$-$\$72.23} & 0/6 (0\%) \\
+BTC & 6 & \$51.86 & 0.024 & \textbf{+\$71.55} & 5/6 (83\%) \\
+ETH & 6 & \$3.14  & 0.055 & $-$\$21.59         & 1/6 (17\%) \\
+SOL & 6 & \$0.17  & 0.076 & \textbf{$-$\$123.13} & 0/6 (0\%) \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -248,23 +289,24 @@ SOL & 6 & \$0.20  & 0.010 & \textbf{$-$\$72.23} & 0/6 (0\%) \\
 \begin{figure}[htbp]
 \centering
 \includegraphics[width=\linewidth]{13_as_oos_results.png}
-\caption{Out-of-sample mark-to-market equity at end of day, six high-volatility test days per coin. BTC is profitable on 4 of 6 days; SOL loses money on all 6.}
+\caption{Out-of-sample mark-to-market equity at end of day, six high-volatility test days per coin. BTC is profitable on 5 of 6 days; SOL loses money on all 6.}
 \label{fig:as-oos}
 \end{figure}
 
-BTC's result is a genuine positive: the calibrated model, evaluated purely out of sample on volatility regimes never used for fitting, is profitable on two-thirds of test days at a spread scale matching real market-maker behaviour. SOL's result is the opposite, and reported as plainly: it loses money on every single test day, with the equity curve never once rising above its starting value on any of the six (minimum equity equals final equity in each case, a monotonic decline all day, not just a negative endpoint). Diagnosing the mechanism on the worst day (2025-12-09): fills are perfectly balanced (259 buy, 259 sell, no directional bias), the mean half-spread captured per fill is \$0.119, but 64.1\% of fills show the mid-price moving further against the position in the following 60 seconds, with a mean adverse move of \$0.089, nearly as large as the spread captured. SOL's fitted $k$ (52.6) is roughly 340$\times$ BTC's (0.155): fill intensity collapses almost immediately with distance from mid, forcing a tight calibrated spread that leaves little buffer against SOL's normal short-term price drift. This is consistent with SOL being flagged as the outlier throughout Reports 00 and 01 (a different trough hour, weaker gamma stability, thinner liquidity); the pure inventory-risk AS model, without an adverse-selection term, does not transfer cleanly to a market this thin.
+BTC's result is a genuine positive: the calibrated model, evaluated purely out of sample on volatility regimes never used for fitting, is profitable on 5 of 6 test days at a spread scale matching real market-maker behaviour. ETH is a more equivocal result: only 1 of 6 test days is profitable (2025-12-17, \$2.94), the other five losing \$0.88--\$59.10; a modest majority of fitted spread capture is not enough to consistently outweigh holding-period losses on a coin this much thinner than BTC. SOL's result is the clearest negative, and reported as plainly: it loses money on every single test day. Diagnosing the mechanism on the worst day (2025-12-09, final equity $-\$150.58$ in the full backtest): fills are close to perfectly balanced (577 buy, 575 sell, no directional bias), the mean half-spread captured per fill is \$0.073, but 60.0\% of fills show the mid-price moving further against the position in the following 60 seconds, with a mean adverse move of \$0.054, roughly three-quarters as large as the spread captured. SOL's fitted $k$ (55.3) is roughly 360$\times$ BTC's (0.154): fill intensity collapses almost immediately with distance from mid, forcing a tight calibrated spread that leaves little buffer against SOL's normal short-term price drift. This is consistent with SOL being flagged as the outlier throughout Reports 00 and 01 (a different trough hour, weaker gamma stability, thinner liquidity); the pure inventory-risk AS model, without an adverse-selection term, does not transfer cleanly to a market this thin.
 
 \FloatBarrier
 \section{Limitations}
 \label{sec:limitations}
 
 \begin{itemize}
-  \item \textbf{Handcrafted, not learned, market features.} AMM-ORL's full state space uses a pre-trained CNN/self-attention network over the raw order book; this report substitutes handcrafted volatility/intensity/return features (Section~\ref{sec:state}) instead, following the simpler alternative AMM-ORL itself cites from the literature it reviews. This is a scope simplification, not a claim of equivalence.
-  \item \textbf{No true order-book reconstruction.} The pilot (Section~\ref{sec:dataset}) uses last-trade price as a mid-price proxy, forward-filled to the tick grid, rather than reconstructing the true best bid/ask from all live orders across all traders. The sharp, brief action-offset spike visible in Fig.~\ref{fig:pilot} at the 15:00 UTC crash is a direct consequence: during a fast move, the forward-filled proxy can transiently lag the candidate's actual quote update within a single 30-second tick.
-  \item \textbf{Reward function is a subset of AMM-ORL's.} The dampened-holding-PnL and open/close-reward terms are not included, since \texttt{configs/base.yaml} does not currently define the extra hyperparameters they require. Adding them is a natural extension once those coefficients are chosen and justified.
+  \item \textbf{CNN/attention encoder pretraining is not yet run.} Section~\ref{sec:state} adopts AMM-ORL's order-book encoder as the primary state design, but the encoder needs a pretraining corpus of reconstructed depth snapshots, which is scoped and pilot-validated (Section~\ref{sec:lob}) but not yet built or trained at full scale. Until it is, the primary design exists on paper only; the secondary handcrafted-feature agent (Section~\ref{sec:state}) is the one that can actually be trained today.
+  \item \textbf{Order-book reconstruction pilot uses last-trade price for the episode pilot specifically.} The state/action/reward pilot (Section~\ref{sec:dataset}) predates the LOB reconstruction work (Section~\ref{sec:lob}) and still uses last-trade price as a mid-price proxy, forward-filled to the tick grid, rather than a reconstructed best bid/ask. The sharp, brief action-offset spike visible in Fig.~\ref{fig:pilot} at the 15:00 UTC crash is a direct consequence: during a fast move, the forward-filled proxy can transiently lag the candidate's actual quote update within a single 30-second tick. Re-running the pilot on top of reconstructed depth snapshots, once those exist at scale, is a natural check on whether this artefact persists.
+  \item \textbf{Test week cannot validate cross-regime generalization.} All four test-week days are low-volatility-tercile for all three coins (Section~\ref{sec:vol-ablation}); the ablation proposed there, using held-out days from within the RL-train block instead, is designed but not run, since it depends on the full-scale dataset (Section~\ref{sec:dataset}).
   \item \textbf{Action space omits size.} Only price offsets are modelled; AMM-ORL's action space also controls quoted size, which would require extending Report 00's heuristics (computed on price and presence, not calibrated size-setting) to support.
   \item \textbf{gamma and hidden\_dims are open questions.} Neither CreditRL's nor AMM-ORL's network configuration transfers directly to this project's state dimensionality (Section~\ref{sec:creditrl}); both should be tuned on the validation split (Section~\ref{sec:creditrl}) rather than assumed.
-  \item \textbf{Full-scale dataset construction is unrun.} Section~\ref{sec:dataset} scopes and writes, but does not execute, the full 507-candidate construction, given \texttt{book\_diffs}' measured cost. The test split (2025-12-27 -- 2025-12-31) includes 2025-12-30, the day with the largest data-capture gap identified in Report 01; this is disclosed rather than silently excluded.
+  \item \textbf{Full-scale dataset construction is unrun.} Section~\ref{sec:dataset} scopes and writes, but does not execute, the full 507-candidate construction, given \texttt{book\_diffs}' measured cost.
+  \item \textbf{Test week is short.} At 4 days (Section~\ref{sec:split}), the test slice is the smallest of the three stages; it was sized by what remains in the clean weekday universe after pretrain and RL-train take their weeks, not chosen independently, and a longer analysis window would let it grow without touching the leakage-prevention structure itself.
   \item \textbf{AS benchmark has no adverse-selection term.} The model (Section~\ref{sec:as}) prices only diffusive inventory risk; SOL's uniform out-of-sample losses trace directly to short-term adverse price drift the model has no mechanism to price in. A model incorporating this (e.g.\ widening the spread with a measured adverse-selection proxy, in the spirit of Barone and Lillo's order-flow-autocorrelation proxy from Report 01) is a natural extension before treating SOL's result as a settled comparison point for the RL agent.
   \item \textbf{Fixed lot size, no queue priority.} The AS backtest (Section~\ref{sec:as}) fills at a fixed size whenever a real trade crosses the quote, with no order-book queue-priority model, the same simplification already disclosed for the episode pilot.
 \end{itemize}

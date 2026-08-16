@@ -72,14 +72,30 @@ for coin in COINS:
     log(f"Train days (low+med vol): {len(train_days)}, test days (high vol): {len(test_days)}")
 
     log("Pooling train-day trades for kappa/A calibration...")
+    # Each 6:00-UTC trading day spans two calendar-date files (the last 6h fall on d+1); loading
+    # only `d` silently drops that quarter of every training day -- caught by comparing a loaded
+    # file's actual timestamp span against the window this was assumed to cover, not trusted from
+    # the date arithmetic alone. Also filters each day to its own exact window: an earlier version
+    # pooled whole unfiltered calendar-day files, which double-counts hours 0-6 of `d` (they
+    # belong to the *previous* trading day, not this one).
     train_frames = []
     for d in train_days:
         date_str = d.strftime('%Y-%m-%d')
+        next_date_str = (d + pd.Timedelta(days=1)).strftime('%Y-%m-%d')
+        day_frames = []
         try:
-            df_d = read_trades(str(TRADES), date=date_str, coins=[coin])
-            train_frames.append(df_d)
+            day_frames.append(read_trades(str(TRADES), date=date_str, coins=[coin]))
         except ValueError:
             continue
+        try:
+            day_frames.append(read_trades(str(TRADES), date=next_date_str, coins=[coin]))
+        except ValueError:
+            pass
+        df_d = pd.concat(day_frames, ignore_index=True)
+        window_start = d + pd.Timedelta(hours=6)
+        window_end = window_start + pd.Timedelta(days=1)
+        df_d = df_d[(df_d['time'] >= window_start) & (df_d['time'] < window_end)]
+        train_frames.append(df_d)
     train_pool = pd.concat(train_frames, ignore_index=True)
     log(f"  pooled {len(train_pool):,} trades across {len(train_frames)} train days")
 

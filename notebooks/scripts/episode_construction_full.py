@@ -51,7 +51,10 @@ DATES = [d.strftime('%Y-%m-%d') for d in pd.date_range(DATE_START, DATE_END)]
 TICK_S = ENV['tick_freq_s']
 
 # Report 01 findings, used directly in feature construction (see report Section 4 for citations)
-VOL_WINDOW_MIN = {'BTC': 9, 'ETH': 13, 'SOL': 13}
+VOL_WINDOW_MIN = {'BTC': 10.4, 'ETH': 13.6, 'SOL': 14.2}  # Report 01's ceiling-corrected
+# persistence horizon (mean minutes per coin, Section 9) -- an earlier pass used the
+# pre-correction values (9/13/13); those only affected this constant, never any already-run
+# full-scale extraction, since this script has not yet been executed
 VOL_CUTS = {  # tercile cuts, hourly realized volatility, from Report 01 Section 6
     'BTC': (0.00266, 0.00428),
     'ETH': (0.00365, 0.00600),
@@ -67,42 +70,64 @@ def log(msg):
 
 
 def process_day_coin(date, coin):
-    """Builds tick-level state/action/reward for every candidate active in `coin` on `date`."""
+    """Builds tick-level state/action/reward for every candidate active in `coin` on `date`.
+
+    The 6:00-UTC trading day spans two calendar-date files (the last 6h fall on the next
+    date's hours 0-5): every raw source below (trades, order_statuses, book_diffs) is loaded
+    from both `date` and `date`+1 and filtered to the exact [date+6h, date+1+6h) window. An
+    earlier version only loaded `date`, silently dropping the last quarter of every trading
+    day -- caught by comparing a loaded file's actual timestamp span against the window it was
+    assumed to cover, not trusted from the day-boundary arithmetic alone."""
     t0 = time.time()
     addrs = set(CANDIDATES.loc[CANDIDATES['coin'] == coin, 'address'])
+    next_date = (pd.Timestamp(date) + pd.Timedelta(days=1)).strftime('%Y-%m-%d')
+    day_start = pd.Timestamp(date) + pd.Timedelta(hours=6)
+    day_end = day_start + pd.Timedelta(days=1)
 
-    trades = read_trades(str(TRADES), date=date, coins=[coin], flatten_side_info=True)
+    trade_frames = [read_trades(str(TRADES), date=date, coins=[coin], flatten_side_info=True)]
+    try:
+        trade_frames.append(read_trades(str(TRADES), date=next_date, coins=[coin], flatten_side_info=True))
+    except ValueError:
+        pass
+    trades = pd.concat(trade_frames, ignore_index=True)
+    trades = trades[(trades['time'] >= day_start) & (trades['time'] < day_end)]
     trades = trades.sort_values('time', kind='mergesort').reset_index(drop=True)
 
-    orders = read_orders(str(ORDERS), str(MAPDIR), date=date, coin=coin.lower(),
-                          columns=['oid', 'isAsk'], apply_labels=False)
+    order_frames = [read_orders(str(ORDERS), str(MAPDIR), date=date, coin=coin.lower(),
+                                 columns=['ts', 'oid', 'isAsk'], apply_labels=False)]
+    try:
+        order_frames.append(read_orders(str(ORDERS), str(MAPDIR), date=next_date, coin=coin.lower(),
+                                         columns=['ts', 'oid', 'isAsk'], apply_labels=False))
+    except ValueError:
+        pass
+    orders = pd.concat(order_frames, ignore_index=True)
     isask_map = orders.drop_duplicates('oid').set_index('oid')['isAsk']
 
     bd_frames = []
-    for h in range(24):
-        try:
-            bd_h = read_book_diffs(str(BOOKDIFFS), date=date, hour=h, coins=[coin])
-        except ValueError:
-            continue
-        bd_h = bd_h[bd_h['user'].isin(addrs) & (bd_h['diff_type'] == 'new')]
-        if len(bd_h):
-            bd_frames.append(bd_h)
+    for d, hours in [(date, range(6, 24)), (next_date, range(0, 6))]:
+        for h in hours:
+            try:
+                bd_h = read_book_diffs(str(BOOKDIFFS), date=d, hour=h, coins=[coin])
+            except ValueError:
+                continue
+            bd_h = bd_h[bd_h['user'].isin(addrs) & (bd_h['diff_type'] == 'new')]
+            if len(bd_h):
+                bd_frames.append(bd_h)
     if not bd_frames:
         log(f"  [{date} {coin}] no book-diff quotes from any candidate, skipping")
         return pd.DataFrame()
     quotes = pd.concat(bd_frames, ignore_index=True)
 
-    # Resolve quote timestamps via order_statuses (same approach as mm_quote_footprint.py)
+    # Resolve quote timestamps via order_statuses (same approach as mm_quote_footprint.py);
+    # reuses `orders` (already loaded above, spanning both calendar-date files) rather than
+    # re-reading -- `orders` already carries 'ts', so no second read is needed.
     relevant_oids = set(quotes['oid'].unique())
-    ts_orders = read_orders(str(ORDERS), str(MAPDIR), date=date, coin=coin.lower(),
-                             columns=['ts', 'oid'], apply_labels=False)
-    ts_orders = ts_orders[ts_orders['oid'].isin(relevant_oids)]
+    ts_orders = orders[orders['oid'].isin(relevant_oids)]
     open_ts = ts_orders.sort_values('ts', kind='mergesort').groupby('oid')['ts'].first()
     quotes['ts'] = pd.to_datetime(quotes['oid'].map(open_ts).astype('int64'))
     quotes = quotes.dropna(subset=['ts'])
 
-    day_start = pd.Timestamp(date)
-    ticks = pd.date_range(day_start, day_start + pd.Timedelta(days=1), freq=f'{TICK_S}s', inclusive='left')
+    ticks = pd.date_range(day_start, day_end, freq=f'{TICK_S}s', inclusive='left')
 
     px_1s = trades.set_index('time')['px'].resample('1s').last().ffill()
     mid = px_1s.reindex(ticks, method='ffill')

@@ -71,7 +71,17 @@ def run_as_backtest(date, coin, A, k, eta, day_sigma, lot_size=LOT_SIZE, snapsho
     per tick. Necessary because the AS model assumes continuous quote updates (the paper's own
     framing: "these limit orders ... can be continuously updated at no cost") -- batching many
     trades against one stale, un-skewing quote lets inventory run away without bound."""
-    df = read_trades(str(TRADES), date=date, coins=[coin])
+    # A 6:00-UTC-to-6:00-UTC trading day spans two calendar-date files (the last 6h fall on
+    # date+1): loading only `date` silently drops that last quarter of the day. Caught by
+    # comparing the loaded file's actual timestamp span against the window this function claims
+    # to cover, not assumed correct from the day_start/day_end arithmetic alone.
+    next_date = (pd.Timestamp(date) + pd.Timedelta(days=1)).strftime('%Y-%m-%d')
+    frames = [read_trades(str(TRADES), date=date, coins=[coin])]
+    try:
+        frames.append(read_trades(str(TRADES), date=next_date, coins=[coin]))
+    except ValueError:
+        pass  # next_date has no data (e.g. past the end of the analysis window)
+    df = pd.concat(frames, ignore_index=True)
     df = df.sort_values('time', kind='mergesort').reset_index(drop=True)
 
     day_start = pd.Timestamp(date) + pd.Timedelta(hours=6)  # 6:00 UTC trading-day boundary

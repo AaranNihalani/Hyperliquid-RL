@@ -1,9 +1,11 @@
 """
 Diagnose why the AS benchmark loses money on every SOL out-of-sample test day (0/6 profitable,
-mean final equity -$72.23), using the worst day (2025-12-09, final equity -$123.07) as the
-example. Reuses the train-fitted kappa/A/eta already found in as_benchmark_full.py's run
-(logged: A=7087297.26, k=52.596141, eta=6.90e-3) -- no re-pooling needed, single-day backtest
-only takes ~20-30s.
+mean final equity -$123.13), using the worst day (2025-12-09, final equity -$150.58) as the
+example. Reuses the train-fitted kappa/A/eta already found in as_benchmark_full.py's corrected
+run (logged: A=13391826.55, k=55.330967, eta=6.82e-3) -- no re-pooling needed, single-day
+backtest only takes ~20-30s. Loads both the trading day's own calendar date and date+1 (the
+6:00-UTC trading day spans two calendar-date files), matching the fix already applied to
+as_benchmark_pilot.py/as_benchmark_full.py.
 
 Checks two things: (1) fill balance (buy vs sell), (2) adverse selection -- does the mid-price
 move against our position in the minute after each fill, i.e. are we systematically filled just
@@ -30,7 +32,7 @@ from read_data import read_trades
 
 DATE = '2025-12-09'
 COIN = 'SOL'
-A, K, ETA = 7087297.26, 52.596141, 6.90e-3
+A, K, ETA = 13391826.552866379, 55.330966799868904, 0.006815478459778879
 LOT_SIZE = 2.0
 
 
@@ -39,7 +41,13 @@ def log(msg):
 
 
 log(f"Loading {COIN} trades for {DATE}...")
-df = read_trades(str(TRADES), date=DATE, coins=[COIN])
+next_date = (pd.Timestamp(DATE) + pd.Timedelta(days=1)).strftime('%Y-%m-%d')
+frames = [read_trades(str(TRADES), date=DATE, coins=[COIN])]
+try:
+    frames.append(read_trades(str(TRADES), date=next_date, coins=[COIN]))
+except ValueError:
+    pass
+df = pd.concat(frames, ignore_index=True)
 df = df.sort_values('time', kind='mergesort').reset_index(drop=True)
 
 day_agg = pd.read_parquet(PROC / 'of_trading_days.parquet')
