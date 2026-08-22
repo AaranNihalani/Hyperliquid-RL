@@ -1,30 +1,57 @@
 # Revision Plan — remaining work only
 
-(Completed work from Reports 00-02's revision rounds has been folded into the reports
-themselves and removed from this file. This tracks what's left before the next supervisor call.)
+(Completed work has been folded into the reports themselves and removed from this file. This
+tracks what's left before Reports 00-02 go to the supervisor, then the plan for Report 03.)
 
 ---
 
-## 1. Report 02 — done
+## Reports 00, 01, 02 — ready for your read-through
 
-AS benchmark eta recalibration is complete: `as_benchmark_full.py` reran with the corrected,
-independently-calibrated per-coin etas (BTC 7.742e-06, ETH 1.226e-04, SOL 2.693e-03), and two
-downstream scripts that had been left on the old, price-scaled SOL eta were caught and fixed too
-(`as_vs_real_mm_spread.py`, `as_sol_diagnosis.py` -- both feed figures/numbers into §8). Results
-folded into `reports/tex/02_training-design.tex` §8 (eta paragraph, results table, Fig. 2/3
-captions, both narrative paragraphs); recompiled and visually verified. Headline change, reported
-plainly rather than softened: BTC profitable days drop from 5/6 (83%) to 3/6 (50%), ETH from 1/6
-(17%) to 0/6 (0%); SOL stays 0/6 but the mean loss grows from $-$\$123 to $-$\$313. Report 02 is
-now fully done across all six original action items.
+Everything on this round's list is done:
 
-## 2. Full inspection checklist for Reports 00 and 02
+- AS benchmark eta recalibration, done properly: each coin's eta is calibrated independently so
+  the model's spread, averaged over a full trading day, matches that coin's own real median
+  market-maker spread. Final results: BTC 5/6 profitable (83%, mean equity +$50.17, mean spread
+  $73.18), ETH 0/6 (mean equity -$30.84, mean spread $2.71), SOL 0/6 (mean equity -$168.86, mean
+  spread $0.139). Full table in `data/processed/as_benchmark_results.csv`.
+- Report 02 §8 fully rewritten as one cohesive final section: states the calibration methodology
+  once (no changelog/old-vs-new narrative), gives a full mechanistic explanation of the ETH/SOL
+  losses (spread width vs. real short-term price drift, and the ~19x difference in fill-arrival
+  decay rate kappa between BTC and ETH), and adds an explicit caveat that "X/6 profitable days"
+  is a fragile headline with only 6 test days per coin -- the mean equity and fill-level
+  adverse-selection statistics carry more evidential weight than the day-count alone.
+- The AS-vs-real-spread comparison figure now covers all three coins (previously SOL only), each
+  on one of its own high-volatility test days, in one combined figure.
+- Repo-specific file paths, script names, and config keys stripped from the prose of all three
+  reports (dataset schema field names like `order_statuses`, `book_diffs`, `oid` were kept
+  deliberately -- they describe the externally-published dataset, not this project's own repo).
+- An independent adversarial audit (fresh-eyes review, not just self-checking the above edits)
+  went through all three `.tex` sources looking for exactly the kind of thing that survives a
+  self-review: cross-report numerical contradictions, leftover changelog language, wrong section
+  cross-references, stale figures, broken LaTeX refs, arithmetic that doesn't quite add up. It
+  found 7 real issues (a missed literal config path, a stale AS-benchmark citation in Report 01,
+  two remaining changelog-style sentences in §8, a wrong Report 01 section reference, a genuine
+  BTC-spread-figure contradiction between two parts of §8, and a weight-sensitivity claim that
+  didn't match its own table) plus several smaller prose issues (a duplicated phrase, a rounding
+  mismatch, an ambiguous candidate-count juxtaposition). All fixed. A follow-up grammatical-artifact
+  scan (double spaces, dangling punctuation, repeated words) came back clean.
+- All three reports recompile cleanly with no undefined references or broken figures.
 
-Deliver once item 1 is done -- this is the last step before the user sends both reports to
-their supervisor. Not yet written this round.
+## What's left
 
-## 3. Report 03 -- template exists (`reports/tex/03_training-results.tex`), not yet populated
+1. **Your own full read-through of all three reports.** This is the step everything above was
+   in service of -- nothing further should be needed from this end before that happens, but flag
+   anything that reads wrong and it gets fixed before sending.
+2. **Send Reports 00, 01, 02 to the supervisor**, along with the question list already discussed
+   (MM candidate threshold, whether to drop the HDBSCAN noise cluster from the stacked-area plot,
+   target conferences/journals and how the AMM-ORL relationship should be framed, and the AS
+   benchmark design questions -- whether a stronger adverse-selection-aware baseline is needed,
+   whether AS should also be evaluated outside just the high-vol test days).
 
-Section-by-section plan:
+## Report 03 -- next, after sending
+
+Template exists (`reports/tex/03_training-results.tex`), not yet populated. Section-by-section
+plan:
 
 1. **Motivation** -- ties Report 02's design to actual execution; implicit framing around
    real-data, no-simulator evaluation (not stated as an explicit claim).
@@ -54,16 +81,8 @@ Section-by-section plan:
 
 Realistic scope before the next call: getting the encoder pretraining and RL training pipeline
 actually running and producing a first pass of results is the realistic goal, not a fully
-polished Report 03 -- worth setting that expectation with the supervisor directly.
-
-## 4. Repo structure cleanup -- done
-
-Reorganized so the layout reads as a real research codebase rather than an organically-grown
-`notebooks/` dump: the 24 analysis pipeline scripts (market-maker ID, order-flow, LOB
-reconstruction, AS benchmark, episode construction) moved from `notebooks/scripts/` into
-`src/research/<topic>/`; the shared data-reading library moved from `scripts/` into `src/data/`;
-figures moved from `notebooks/figures/` to a top-level `figures/`. All import paths, `FIG_DIR`
-constants, and the 4 reports' `\graphicspath` macros updated to match; every moved file
-syntax-checked and its `src.*` imports verified to resolve; all 4 reports recompiled and their
-figures visually spot-checked. `README.md`'s Structure section rewritten to match. Nothing here
-touches report content or any already-computed result.
+polished Report 03 -- worth setting that expectation with the supervisor directly. The order-book
+encoder pretraining specifically can start immediately, independent of anything above: it trains
+on the full LOB reconstruction corpus (all `book_diffs`, unfiltered), not on the market-maker
+candidate list, so it doesn't depend on the threshold question the supervisor still needs to
+weigh in on.
