@@ -83,18 +83,9 @@
 \section{Motivation}
 \label{sec:motivation}
 
-% Report 02 designed the training pipeline end to end but trained nothing; this report
-% executes that design and reports what actually happened. Ties back to Reports 00-02
-% without restating them. Not blocked on anything -- can be written now.
+Report 02 designed the complete offline reinforcement-learning pipeline for this project: an episode definition and state/action/reward specification grounded in Report 01's measured order-flow structure and Report 00's identified market-maker population, an algorithm choice justified against AMM-ORL's own comparative results, a leakage-free three-way data split, and a rule-based Avellaneda-Stoikov benchmark evaluated out of sample. None of it was executed: the design existed on paper, validated only by a single-candidate, single-day pilot. This report closes that gap. It pretrains the order-book encoder the primary agent's state design depends on, trains both the primary agent (the full AMM-ORL-style design) and the secondary handcrafted-feature agent Report 02 specified as a comparison point, evaluates all three approaches (primary agent, secondary agent, AS benchmark) on the held-out test week, and reports what the trained policies actually do, including wherever the results diverge from what Report 02's design anticipated.
 
 \section{Order-Book Encoder Pretraining}
 \label{sec:pretraining}
-
-% CNN/self-attention encoder (Report 02 Section 4), trained on the completed LOB corpus
-% (Report 02 Section 7.3: 43,185 ticks, 5 pretrain days x 3 coins). Training curves,
-% convergence, any architecture deviations from the AMM-ORL/DeepLOB design as written.
-% Not blocked on anything: pretrains on the full LOB corpus (all book_diffs, unfiltered),
-% not on the market-maker candidate list, so it doesn't depend on the threshold question
-% still pending with the professor. Can start now.
 
 \end{document}
