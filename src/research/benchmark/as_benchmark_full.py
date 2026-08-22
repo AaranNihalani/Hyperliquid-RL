@@ -6,16 +6,16 @@ data/processed/of_day_volatility_terciles.parquet) to fit kappa/A once per coin.
 Test: run the backtest with those fixed, train-fitted kappa/A (but each test day's own
 sigma) on every high-volatility-tercile day, out of sample.
 
-eta is calibrated independently per coin (as_eta_calibration.py) against that coin's own real
-median market-maker spread, not derived by rescaling BTC's eta by a price ratio -- that
-algebraic approach assumed q's dollar exposure was price-invariant across coins, which does not
-hold given each coin's own lot size already carries its own price-dependence (chosen to keep
-notional roughly comparable across coins in the first place). See ETA in this file and
-as_eta_calibration.py's docstring for the full derivation.
+eta is calibrated independently per coin against that coin's own real median market-maker
+spread, averaged over a full trading day (not derived by rescaling BTC's eta by a price ratio,
+and not matched only at the start of the day -- both are dead ends: the price-ratio rule
+assumes q's dollar exposure is price-invariant across coins, which does not hold given each
+coin's own lot size already carries its own price-dependence; and matching only the model's
+start-of-day peak to a whole-day statistic systematically undershoots, since the model's spread
+decays toward a floor over the rest of the day). See ETA in this file for the full derivation.
 
-Run from repo root. Pilot-validated methodology (as_calibration_pilot.py, as_benchmark_pilot.py)
-applied here at scale; expect a few minutes given per-trade event-driven backtesting across
-19 days x 3 coins.
+Run from repo root. Pilot-validated methodology applied here at scale; expect a few minutes
+given per-trade event-driven backtesting across 19 days x 3 coins.
 """
 
 import sys
@@ -52,15 +52,12 @@ plt.rcParams.update({
 })
 COIN_COLORS = {'BTC': '#F7931A', 'ETH': '#627EEA', 'SOL': '#14F195'}
 COINS = ['BTC', 'ETH', 'SOL']
-# eta calibrated independently per coin (src/research/benchmark/as_eta_calibration.py), each against
-# that coin's OWN real median market-maker spread on 2025-12-11 (a med-vol day for all three,
-# not a test day for any of them) -- not derived by rescaling BTC's eta by a price ratio. That
-# algebraic rescaling assumed q's dollar exposure was price-invariant across coins, which does
-# not hold given each coin's own lot size (below) already carries its own price-dependence;
-# calibrating each coin directly against its own observed spread sidesteps the ambiguity about
-# which quantity should be held constant across coins entirely. See as_eta_calibration.py's
-# module docstring for the full derivation.
-ETA = {'BTC': 7.741985e-06, 'ETH': 1.226350e-04, 'SOL': 2.692843e-03}
+# eta calibrated independently per coin, each against that coin's OWN real median
+# market-maker spread on 2025-12-11 (a med-vol day for all three, not a test day for any of
+# them), matching the model's spread AVERAGED OVER THE FULL TRADING DAY (not just its
+# start-of-day peak, and not derived by rescaling BTC's eta by a price ratio -- see
+# as_eta_calibration.py's module docstring for why both of those were dropped).
+ETA = {'BTC': 1.548408e-05, 'ETH': 2.452719e-04, 'SOL': 5.385778e-03}
 LOT_SIZES = {'BTC': 0.01, 'ETH': 0.1, 'SOL': 2.0}  # roughly comparable notional per coin
 
 

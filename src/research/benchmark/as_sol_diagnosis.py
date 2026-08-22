@@ -1,11 +1,12 @@
 """
 Diagnose why the AS benchmark loses money on every SOL out-of-sample test day (0/6 profitable),
 using the worst day (2025-12-09) as the example. Reuses the train-fitted kappa/A and the
-per-coin-calibrated eta from as_benchmark_full.py's corrected run (logged: A=13391826.55,
-k=55.330967, eta=2.692843e-03, calibrated directly against SOL's own real median MM spread --
-see as_eta_calibration.py) -- no re-pooling needed, single-day backtest only takes ~20-30s.
-Loads both the trading day's own calendar date and date+1 (the 6:00-UTC trading day spans two
-calendar-date files), matching the fix already applied to as_benchmark_pilot.py/as_benchmark_full.py.
+per-coin, day-average-calibrated eta from as_benchmark_full.py's corrected run (logged:
+A=13391826.55, k=55.330967, eta=5.385778e-03, calibrated so the model's spread averaged over a
+full trading day matches SOL's own real median MM spread -- see as_eta_calibration.py) -- no
+re-pooling needed, single-day backtest only takes ~20-30s. Loads both the trading day's own
+calendar date and date+1 (the 6:00-UTC trading day spans two calendar-date files), matching the
+fix already applied to as_benchmark_pilot.py/as_benchmark_full.py.
 
 Checks two things: (1) fill balance (buy vs sell), (2) adverse selection -- does the mid-price
 move against our position in the minute after each fill, i.e. are we systematically filled just
@@ -32,7 +33,7 @@ from src.data.read_data import read_trades
 
 DATE = '2025-12-09'
 COIN = 'SOL'
-A, K, ETA = 13391826.552866379, 55.330966799868904, 2.692843e-03
+A, K, ETA = 13391826.552866379, 55.330966799868904, 5.385778e-03
 LOT_SIZE = 2.0
 
 

@@ -13,15 +13,21 @@ percentage-of-price skew give DIFFERENT scaling laws (1/price*sigma^2 vs 1/price
 and there is no clean way to decide between them from first principles alone.
 
 The actual robust fix: stop deriving a scaling LAW at all, and instead calibrate eta
-independently per coin using the exact same principle used for BTC -- match the model's own
-spread at the start of the day (T-t=1) to that coin's OWN real observed market-maker spread,
-solved numerically (no assumed proportionality). This sidesteps the ambiguity entirely.
+independently per coin, matching the model's own spread to that coin's OWN real observed
+market-maker spread, solved numerically (no assumed proportionality). This sidesteps the
+scaling ambiguity entirely.
+
+A second issue surfaced on review: matching only the model's start-of-day (T-t=1) point to a
+whole-day real-spread statistic systematically undershoots, since the model's spread decays
+linearly toward a floor over the rest of the day. The calibration target below is the model's
+spread AVERAGED OVER THE FULL TRADING DAY, not its start-of-day peak, matched against that
+coin's real median spread.
 
 Reference spread per coin: median quoted spread (own_ask - own_bid) across every Report 00
-candidate for that coin with a live two-sided quote, on 2025-12-11 -- a med-volatility day for
+candidate for that coin with a live two-sided quote, on 2025-12-11 -- a medium-volatility day for
 all three coins simultaneously (not a high-vol test day for any of them, so this calibration
-step cannot leak test-set information), reconstructed exactly as in
-episode_construction_full.py / as_vs_real_mm_spread.py.
+step cannot leak test-set information), reconstructed the same way as in the episode and spread
+comparison pipelines elsewhere in this project.
 
 Run from repo root -- reads a full day of book_diffs for all 3 coins, heaviest for BTC.
 """
@@ -139,15 +145,21 @@ for coin in ['BTC', 'ETH', 'SOL']:
                           k=FITTED[coin]['k'])
 
 # ---------------------------------------------------------------------------
-# solve for eta per coin: model's own spread at T-t=1 (start of day) should equal that
-# coin's own real median MM spread, using that coin's own day_sigma and fitted k
+# solve for eta per coin: the model's spread AVERAGED OVER THE TRADING DAY should equal
+# that coin's own real median MM spread. Matching only the start-of-day (T-t=1) point, as an
+# earlier version of this did, systematically undershoots: since the model's spread decays
+# linearly to a floor as T-t -> 0, matching its peak to a whole-day statistic leaves the day
+# average 34-39% narrower than the calibration target (checked directly: BTC's day average
+# came out at $35.49 against a $58 target, ETH $1.49 against $2.30, SOL $0.073 against $0.11).
+# Averaging spread = floor + eta*sigma^2*(T-t) uniformly over T-t in [0,1] gives
+# floor + 0.5*eta*sigma^2, so the day-average target below uses a factor of 0.5 instead of 1.0.
 # ---------------------------------------------------------------------------
-log("\nSolving for eta per coin (target: model spread at T-t=1 == real median MM spread):")
+log("\nSolving for eta per coin (target: model spread averaged over the trading day == real median MM spread):")
 for coin, r in results.items():
     sigma, k, target = r['day_sigma'], r['k'], r['target_spread']
 
     def spread_gap(eta):
-        model_spread = eta * (sigma ** 2) * 1.0 + (2 / eta) * np.log(1 + eta / k)
+        model_spread = eta * (sigma ** 2) * 0.5 + (2 / eta) * np.log(1 + eta / k)
         return model_spread - target
 
     # bracket a wide range and solve
