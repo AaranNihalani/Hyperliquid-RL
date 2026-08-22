@@ -17,14 +17,36 @@ Raw archives and extracted files live in `data/` (not tracked by git).
 ## Structure
 
 ```
-Papers/       source papers
-scripts/      data download + reader utilities
+src/
+  data/          shared data-reading library (read_data.py, reconstruct_timestamps.py)
+  research/      analysis pipelines behind Reports 00-02, one subpackage per topic
+    market_makers/   market-maker identification (Report 00)
+    order_flow/       order-flow regime characterization (Report 01)
+    lob/              limit order book reconstruction
+    benchmark/        Avellaneda-Stoikov benchmark
+    episodes/         RL episode dataset construction
+  env/           RL training environment (Report 03, in progress)
+  agents/        RL agents (Report 03, in progress)
+  utils/         experiment/config helpers
+notebooks/
+  EDA.ipynb      exploratory data analysis notebook
+figures/         all generated figures, one subfolder per topic
+reports/
+  tex/           LaTeX sources
+  *.pdf          compiled reports
+papers/          source papers
+configs/         experiment configuration
+scripts/
+  download_data.sh   raw data download
 data/
   order_statuses/
   book_diffs/
   trades/
-  mapdir/     lookup tables for decoding binary fields
+  mapdir/        lookup tables for decoding binary fields
 ```
+
+Raw data (`data/`) is not tracked by git; regenerate `data/processed/` outputs by running the
+relevant scripts under `src/research/` from the repo root.
 
 ## Papers
 

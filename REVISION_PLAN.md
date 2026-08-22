@@ -5,21 +5,17 @@ themselves and removed from this file. This tracks what's left before the next s
 
 ---
 
-## 1. Report 02 — one item left
+## 1. Report 02 — done
 
-AS benchmark eta recalibration (rest of Report 02 is done: LOB build folded in, §6.3 rewritten
-to train on the full window instead of a tercile split, volatility added as a direct state
-feature, the real-MM-vs-AS spread comparison written up, the narrow/wide-spread adverse-selection
-discussion added).
-
-- [ ] `as_benchmark_full.py` rerun with the newly-calibrated, per-coin eta values (BTC 7.74e-06,
-      ETH 1.226e-04, SOL 2.693e-03 -- each calibrated independently against that coin's own real
-      median MM spread on 2025-12-11, not derived by rescaling BTC's eta by a price ratio; see
-      the script's own docstring and `as_eta_calibration.py` for the full derivation). Currently
-      running in the user's own terminal.
-- [ ] Fold the corrected results (table, Fig. 2, and the surrounding narrative in §8) into
-      `reports/tex/02_training-design.tex`
-- [ ] Recompile, visually check the updated §8 pages specifically
+AS benchmark eta recalibration is complete: `as_benchmark_full.py` reran with the corrected,
+independently-calibrated per-coin etas (BTC 7.742e-06, ETH 1.226e-04, SOL 2.693e-03), and two
+downstream scripts that had been left on the old, price-scaled SOL eta were caught and fixed too
+(`as_vs_real_mm_spread.py`, `as_sol_diagnosis.py` -- both feed figures/numbers into §8). Results
+folded into `reports/tex/02_training-design.tex` §8 (eta paragraph, results table, Fig. 2/3
+captions, both narrative paragraphs); recompiled and visually verified. Headline change, reported
+plainly rather than softened: BTC profitable days drop from 5/6 (83%) to 3/6 (50%), ETH from 1/6
+(17%) to 0/6 (0%); SOL stays 0/6 but the mean loss grows from $-$\$123 to $-$\$313. Report 02 is
+now fully done across all six original action items.
 
 ## 2. Full inspection checklist for Reports 00 and 02
 
@@ -60,9 +56,14 @@ Realistic scope before the next call: getting the encoder pretraining and RL tra
 actually running and producing a first pass of results is the realistic goal, not a fully
 polished Report 03 -- worth setting that expectation with the supervisor directly.
 
-## 4. Papers folder
+## 4. Repo structure cleanup -- done
 
-Two new papers added (Spooner et al. 2018, Zhong et al. 2021) for the secondary agent's feature
-design -- already read in full, no further action needed here. Note the Spooner PDF is saved
-under a typo'd filename (`Making Making via Reinforcement Learning.pdf`, should be `Market
-Making...`) -- cosmetic, rename whenever convenient.
+Reorganized so the layout reads as a real research codebase rather than an organically-grown
+`notebooks/` dump: the 24 analysis pipeline scripts (market-maker ID, order-flow, LOB
+reconstruction, AS benchmark, episode construction) moved from `notebooks/scripts/` into
+`src/research/<topic>/`; the shared data-reading library moved from `scripts/` into `src/data/`;
+figures moved from `notebooks/figures/` to a top-level `figures/`. All import paths, `FIG_DIR`
+constants, and the 4 reports' `\graphicspath` macros updated to match; every moved file
+syntax-checked and its `src.*` imports verified to resolve; all 4 reports recompiled and their
+figures visually spot-checked. `README.md`'s Structure section rewritten to match. Nothing here
+touches report content or any already-computed result.
