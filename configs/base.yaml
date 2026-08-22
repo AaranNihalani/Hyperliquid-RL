@@ -63,5 +63,30 @@ training:
   eval_interval: 5_000
   checkpoint_interval: 10_000
 
+encoder:
+  # CNN/self-attention order-book encoder, pretrained separately from the RL agent (Report 02
+  # Section 4; Report 03 Section 2). Self-supervised task: predict short-horizon mid-price
+  # movement direction from the current LOB window, no manual labels needed.
+  lob_snapshots_dir: data/processed/lob_snapshots
+  pretrain_days: ["2025-12-01", "2025-12-02", "2025-12-03", "2025-12-04"]
+  val_days: ["2025-12-05"]        # chronologically latest day held out, not randomly sampled --
+                                   # same principle used for every other split in this project
+  window_ticks: 28                 # ~14 min at the 30s tick_freq_s above, matching the upper end
+                                   # of Report 01's measured order-flow persistence horizon
+                                   # (10.4 min BTC, 13.6 min ETH, 14.2 min SOL): a single shared
+                                   # window across coins, sized to the longest so no coin loses
+                                   # information a shorter shared window would cut off; attention
+                                   # can learn to downweight less-relevant older ticks, but can't
+                                   # recover signal from a window that was too short to begin with
+  horizon_ticks: 5                 # ~2.5 min forward, the label horizon for mid-price movement
+  d_model: 64
+  n_heads: 4
+  n_attn_layers: 2
+  dropout: 0.1
+  batch_size: 128
+  learning_rate: 1.0e-3
+  n_epochs: 30
+  early_stop_patience: 5           # epochs without val-accuracy improvement before stopping
+
 output:
   experiments_dir: experiments

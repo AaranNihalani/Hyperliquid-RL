@@ -1,0 +1,318 @@
+"""
+Order-book encoder pretraining (Report 02 Section 4, Report 03 Section 2).
+
+Self-supervised task: predict short-horizon mid-price movement direction (down/flat/up) from
+the current LOB window, no manual labels needed -- the same task Attn-LOB (Guo, Lin & Huang,
+arXiv:2305.15821, AMM-ORL's own cited source for its encoder) pretrains on. Labels use an
+absolute threshold on forward return (src/research/encoder/pretrain.py:threshold_labels),
+following Attn-LOB's approach rather than a forced quantile split -- but with the threshold
+itself derived from each coin's own training data (k standard deviations), not Attn-LOB's literal
+alpha=1e-5, which is specific to their asset's price scale. The encoder itself
+(src/agents/encoder.py) is what gets reused downstream once episode construction runs; the
+classification head built here exists only to force the network to learn genuinely useful
+book-microstructure features and is discarded afterward.
+
+Data: 5 pretrain-week days x 3 coins, already reconstructed as 10-level LOB snapshots
+(src/research/lob/lob_reconstruction_full.py, 43,200 raw ticks total). Split chronologically,
+not randomly: the last day (2025-12-05) is held out as validation, the first four are trained
+on -- the same principle used for every other split in this project.
+
+Run from repo root, in tmux (see the module's own launch command in REVISION_PLAN.md / chat).
+"""
+
+import sys
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent.parent.parent
+sys.path.insert(0, str(REPO))
+
+import numpy as np
+import pandas as pd
+import torch
+import torch.nn as nn
+from torch.utils.data import Dataset, DataLoader
+from tqdm import tqdm
+import yaml
+import matplotlib
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt
+
+from src.agents.encoder import LOBEncoder, LOBEncoderWithHead
+from src.utils.experiment import setup_experiment, set_seed, MetricsLogger
+
+CONFIG = yaml.safe_load(open(REPO / 'configs' / 'base.yaml'))
+ENC_CFG = CONFIG['encoder']
+COINS = CONFIG['data']['coins']
+SNAP_DIR = REPO / ENC_CFG['lob_snapshots_dir']
+FIG_DIR = REPO / 'figures' / 'training_results'
+DEVICE = torch.device(CONFIG['experiment']['device'] if torch.cuda.is_available() else 'cpu')
+
+N_LEVELS = 10
+WINDOW = ENC_CFG['window_ticks']
+HORIZON = ENC_CFG['horizon_ticks']
+
+
+def log(msg):
+    print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
+def load_day_coin(date: str, coin: str) -> pd.DataFrame:
+    df = pd.read_parquet(SNAP_DIR / f'{date}_{coin}.parquet')
+    df = df.iloc[1:].reset_index(drop=True)  # drop the near-empty first tick (book not yet
+                                              # built up 30s after the day boundary)
+    return df
+
+
+def raw_arrays(df: pd.DataFrame):
+    """Returns (mid: (T,), features: (T, 4, N_LEVELS)) -- channels bid_px, bid_sz, ask_px, ask_sz,
+    normalized bid/ask price as fractional offset from that tick's own mid, size log1p'd."""
+    bid_px = df[[f'bid_px_{i}' for i in range(N_LEVELS)]].to_numpy(dtype=np.float64)
+    bid_sz = df[[f'bid_sz_{i}' for i in range(N_LEVELS)]].to_numpy(dtype=np.float64)
+    ask_px = df[[f'ask_px_{i}' for i in range(N_LEVELS)]].to_numpy(dtype=np.float64)
+    ask_sz = df[[f'ask_sz_{i}' for i in range(N_LEVELS)]].to_numpy(dtype=np.float64)
+    mid = (bid_px[:, 0] + ask_px[:, 0]) / 2.0
+
+    bid_px_norm = (bid_px - mid[:, None]) / mid[:, None]
+    ask_px_norm = (ask_px - mid[:, None]) / mid[:, None]
+    bid_sz_log = np.log1p(bid_sz)
+    ask_sz_log = np.log1p(ask_sz)
+
+    features = np.stack([bid_px_norm, bid_sz_log, ask_px_norm, ask_sz_log], axis=1)  # (T,4,L)
+    return mid, features
+
+
+def size_scaler_stats(all_train_features: list):
+    """z-score stats for the two size channels (indices 1, 3), fit on train days only."""
+    cat = np.concatenate(all_train_features, axis=0)  # (sum_T, 4, L)
+    mean = cat[:, [1, 3], :].mean()
+    std = cat[:, [1, 3], :].std()
+    return mean, std
+
+
+def apply_size_scaling(features: np.ndarray, mean: float, std: float) -> np.ndarray:
+    features = features.copy()
+    features[:, [1, 3], :] = (features[:, [1, 3], :] - mean) / std
+    return features
+
+
+def make_windows(mid: np.ndarray, features: np.ndarray):
+    """Sliding windows of length WINDOW, each labeled by the forward mid-price return over
+    HORIZON ticks after the window's last tick. Returns (X: (N,WINDOW,4,L), fwd_ret: (N,))."""
+    T = len(mid)
+    n_windows = T - WINDOW - HORIZON + 1
+    if n_windows <= 0:
+        return np.empty((0, WINDOW, 4, N_LEVELS)), np.empty((0,))
+    X = np.stack([features[i:i + WINDOW] for i in range(n_windows)])
+    last_tick = np.arange(WINDOW - 1, WINDOW - 1 + n_windows)
+    fwd_ret = (mid[last_tick + HORIZON] - mid[last_tick]) / mid[last_tick]
+    return X, fwd_ret
+
+
+def threshold_labels(fwd_ret_train: np.ndarray, fwd_ret: np.ndarray, k: float = 0.5):
+    """3-class labels (0=down,1=flat,2=up) via an absolute threshold, following Attn-LOB's
+    approach (Guo, Lin & Huang, arXiv:2305.15821) rather than a forced quantile split: a move
+    only counts as "up"/"down" if it exceeds a real magnitude, leaving a genuine "nothing much
+    happened" class rather than one manufactured by construction. Attn-LOB's own threshold
+    (alpha=1e-5) is specific to their asset's price scale and doesn't transfer -- the threshold
+    here is instead derived from each coin's OWN training forward-return distribution (k standard
+    deviations, fit on train only, applied to whichever array is passed), so BTC and SOL each get
+    a threshold that means the same thing relative to their own normal volatility rather than one
+    absolute number borrowed from a different market entirely."""
+    alpha = k * fwd_ret_train.std()
+    labels = np.where(fwd_ret < -alpha, 0, np.where(fwd_ret > alpha, 2, 1))
+    return labels, alpha
+
+
+class WindowDataset(Dataset):
+    def __init__(self, X: np.ndarray, y: np.ndarray):
+        self.X = torch.as_tensor(X, dtype=torch.float32)
+        self.y = torch.as_tensor(y, dtype=torch.long)
+
+    def __len__(self):
+        return len(self.y)
+
+    def __getitem__(self, idx):
+        return self.X[idx], self.y[idx]
+
+
+def build_dataset(days: list, coin: str, size_mean=None, size_std=None, train_fwd_ret=None):
+    """Loads all days for one coin, windows each day independently (never across a day
+    boundary), pools across days for this coin. If size_mean/std are None, fits them here
+    (train split); if train_fwd_ret is None, this call IS the train split for labeling too."""
+    all_features, all_mid = [], []
+    day_windows = []
+    for date in days:
+        df = load_day_coin(date, coin)
+        mid, features = raw_arrays(df)
+        all_features.append(features)
+        all_mid.append(mid)
+
+    if size_mean is None:
+        size_mean, size_std = size_scaler_stats(all_features)
+
+    X_list, ret_list = [], []
+    for mid, features in zip(all_mid, all_features):
+        features = apply_size_scaling(features, size_mean, size_std)
+        X, fwd_ret = make_windows(mid, features)
+        X_list.append(X)
+        ret_list.append(fwd_ret)
+    X = np.concatenate(X_list, axis=0)
+    fwd_ret = np.concatenate(ret_list, axis=0)
+
+    if train_fwd_ret is None:
+        train_fwd_ret = fwd_ret
+    y, alpha = threshold_labels(train_fwd_ret, fwd_ret)
+    return X, y, size_mean, size_std, fwd_ret, alpha
+
+
+def run():
+    set_seed(CONFIG['experiment']['seed'])
+    run_dir = setup_experiment({
+        'experiment': {'name': 'lob_encoder_pretrain'},
+        'output': CONFIG['output'],
+    })
+    metrics = MetricsLogger(run_dir)
+    log(f"run dir: {run_dir}, device: {DEVICE}")
+
+    train_days, val_days = ENC_CFG['pretrain_days'], ENC_CFG['val_days']
+
+    train_X, train_y, val_X, val_y = [], [], [], []
+    for coin in COINS:
+        Xtr, ytr, size_mean, size_std, fwd_ret_tr, alpha = build_dataset(train_days, coin)
+        Xva, yva, _, _, _, _ = build_dataset(val_days, coin, size_mean, size_std, fwd_ret_tr)
+        log(f"{coin}: {len(ytr)} train windows, {len(yva)} val windows "
+            f"(size scaler mean={size_mean:.3f} std={size_std:.3f}, label threshold alpha={alpha:.2e})")
+        train_X.append(Xtr); train_y.append(ytr)
+        val_X.append(Xva); val_y.append(yva)
+
+    train_X, train_y = np.concatenate(train_X), np.concatenate(train_y)
+    val_X, val_y = np.concatenate(val_X), np.concatenate(val_y)
+    log(f"pooled: {len(train_y)} train windows, {len(val_y)} val windows across all 3 coins")
+    log(f"train class balance: {np.bincount(train_y) / len(train_y)}")
+    log(f"val class balance:   {np.bincount(val_y) / len(val_y)}")
+
+    train_loader = DataLoader(WindowDataset(train_X, train_y), batch_size=ENC_CFG['batch_size'],
+                               shuffle=True, drop_last=True)
+    val_loader = DataLoader(WindowDataset(val_X, val_y), batch_size=ENC_CFG['batch_size'],
+                             shuffle=False)
+
+    encoder = LOBEncoder(n_levels=N_LEVELS, d_model=ENC_CFG['d_model'],
+                          n_heads=ENC_CFG['n_heads'], n_attn_layers=ENC_CFG['n_attn_layers'],
+                          dropout=ENC_CFG['dropout'])
+    model = LOBEncoderWithHead(encoder, n_classes=3).to(DEVICE)
+    opt = torch.optim.Adam(model.parameters(), lr=ENC_CFG['learning_rate'])
+
+    # threshold_labels' "flat" class dominates by construction whenever a window covers a
+    # genuinely quiet stretch (58% of validation here) -- unweighted cross-entropy just learns
+    # to always predict it, which the class-imbalance-blind accuracy metric alone would hide (see
+    # the majority-class-baseline check below). Inverse-frequency class weights, fit on TRAIN
+    # only, counteract this directly rather than forcing balance back into the labels themselves,
+    # which would undo the whole point of using a real economic threshold instead of a quantile
+    # split.
+    class_counts = np.bincount(train_y, minlength=3)
+    class_weights = torch.tensor(len(train_y) / (3 * class_counts), dtype=torch.float32, device=DEVICE)
+    log(f"class weights (inverse train frequency): down={class_weights[0]:.3f} "
+        f"flat={class_weights[1]:.3f} up={class_weights[2]:.3f}")
+    loss_fn = nn.CrossEntropyLoss(weight=class_weights)
+
+    best_bal_acc, best_epoch, epochs_no_improve, best_val_preds = 0.0, -1, 0, None
+    history = []
+    n_epochs = ENC_CFG['n_epochs']
+
+    for epoch in range(n_epochs):
+        model.train()
+        train_loss, train_correct, train_n = 0.0, 0, 0
+        pbar = tqdm(train_loader, desc=f"epoch {epoch+1}/{n_epochs} [train]",
+                    mininterval=5.0, leave=False)
+        for xb, yb in pbar:
+            xb, yb = xb.to(DEVICE), yb.to(DEVICE)
+            opt.zero_grad()
+            logits = model(xb)
+            loss = loss_fn(logits, yb)
+            loss.backward()
+            opt.step()
+            train_loss += loss.item() * len(yb)
+            train_correct += (logits.argmax(-1) == yb).sum().item()
+            train_n += len(yb)
+            # refresh=False: set_postfix defaults to forcing a redraw every call, which bypasses
+            # mininterval entirely and spams a non-TTY log (piped through tee) with one line per
+            # batch; letting the bar's own periodic refresh (which does respect mininterval)
+            # pick up the postfix values instead keeps a redirected log file readable
+            pbar.set_postfix(loss=train_loss / train_n, acc=train_correct / train_n, refresh=False)
+
+        model.eval()
+        val_loss, val_correct, val_n = 0.0, 0, 0
+        val_preds_epoch = []
+        with torch.no_grad():
+            for xb, yb in tqdm(val_loader, desc=f"epoch {epoch+1}/{n_epochs} [val]",
+                                mininterval=5.0, leave=False):
+                xb, yb = xb.to(DEVICE), yb.to(DEVICE)
+                logits = model(xb)
+                loss = loss_fn(logits, yb)
+                val_loss += loss.item() * len(yb)
+                preds = logits.argmax(-1)
+                val_correct += (preds == yb).sum().item()
+                val_n += len(yb)
+                val_preds_epoch.append(preds.cpu().numpy())
+
+        train_loss, train_acc = train_loss / train_n, train_correct / train_n
+        val_loss, val_acc = val_loss / val_n, val_correct / val_n
+        val_preds = np.concatenate(val_preds_epoch)
+        # balanced accuracy (macro-average of per-class recall), not raw accuracy, is what
+        # actually reflects whether the model discriminates between classes -- raw accuracy
+        # alone would reward a model that just always predicts the majority "flat" class
+        recalls = [(val_preds[val_y == c] == c).mean() if (val_y == c).any() else 0.0 for c in range(3)]
+        bal_acc = float(np.mean(recalls))
+        history.append(dict(epoch=epoch, train_loss=train_loss, train_acc=train_acc,
+                             val_loss=val_loss, val_acc=val_acc, bal_acc=bal_acc))
+        metrics.log(epoch, history[-1])
+        log(f"epoch {epoch+1}/{n_epochs}: train_loss={train_loss:.4f} train_acc={train_acc:.4f} "
+            f"val_loss={val_loss:.4f} val_acc={val_acc:.4f} val_bal_acc={bal_acc:.4f}")
+
+        if bal_acc > best_bal_acc:
+            best_bal_acc, best_epoch, epochs_no_improve = bal_acc, epoch, 0
+            torch.save(encoder.state_dict(), run_dir / 'encoder_best.pt')
+            best_val_preds = val_preds
+        else:
+            epochs_no_improve += 1
+            if epochs_no_improve >= ENC_CFG['early_stop_patience']:
+                log(f"early stopping: no val balanced-accuracy improvement in {epochs_no_improve} epochs")
+                break
+
+    # plain accuracy is misleading once labels aren't forced-balanced (threshold_labels' "flat"
+    # class dominates whenever a window covers a genuinely quiet stretch): report per-class
+    # recall and the majority-class baseline alongside it, so a model that just learned to
+    # always predict "flat" doesn't get mistaken for one that learned something real
+    majority_class = np.bincount(val_y).argmax()
+    majority_baseline = (val_y == majority_class).mean()
+    per_class_recall = {}
+    for c in range(3):
+        mask = val_y == c
+        per_class_recall[c] = (best_val_preds[mask] == c).mean() if mask.any() else float('nan')
+    log(f"best val_bal_acc={best_bal_acc:.4f} at epoch {best_epoch+1} "
+        f"(chance-level balanced accuracy=0.3333 regardless of class imbalance; "
+        f"majority-class-only baseline on raw accuracy would be {majority_baseline:.4f})")
+    log(f"per-class recall at best epoch -- down: {per_class_recall[0]:.3f}, "
+        f"flat: {per_class_recall[1]:.3f}, up: {per_class_recall[2]:.3f}")
+    log(f"encoder checkpoint saved to {run_dir / 'encoder_best.pt'}")
+
+    hist_df = pd.DataFrame(history)
+    fig, axes = plt.subplots(1, 2, figsize=(10, 4))
+    axes[0].plot(hist_df['epoch'], hist_df['train_loss'], label='train')
+    axes[0].plot(hist_df['epoch'], hist_df['val_loss'], label='val')
+    axes[0].set_xlabel('epoch'); axes[0].set_ylabel('loss'); axes[0].legend()
+    axes[0].set_title('Encoder pretraining loss')
+    axes[1].plot(hist_df['epoch'], hist_df['val_acc'], label='val raw accuracy')
+    axes[1].plot(hist_df['epoch'], hist_df['bal_acc'], label='val balanced accuracy')
+    axes[1].axhline(1/3, color='gray', linestyle='--', linewidth=0.8, label='chance level')
+    axes[1].set_xlabel('epoch'); axes[1].set_ylabel('accuracy'); axes[1].legend()
+    axes[1].set_title('Encoder pretraining accuracy (raw vs. balanced)')
+    fig.tight_layout()
+    FIG_DIR.mkdir(parents=True, exist_ok=True)
+    fig.savefig(FIG_DIR / '01_encoder_pretrain_curves.png', dpi=150, bbox_inches='tight')
+    log(f"saved {FIG_DIR / '01_encoder_pretrain_curves.png'}")
+
+
+if __name__ == '__main__':
+    run()
