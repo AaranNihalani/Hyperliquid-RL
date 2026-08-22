@@ -85,52 +85,16 @@
 
 % Report 02 designed the training pipeline end to end but trained nothing; this report
 % executes that design and reports what actually happened. Ties back to Reports 00-02
-% without restating them.
+% without restating them. Not blocked on anything -- can be written now.
 
 \section{Order-Book Encoder Pretraining}
 \label{sec:pretraining}
 
-% CNN/self-attention encoder (Section 4 of Report 02), trained on the completed LOB corpus
+% CNN/self-attention encoder (Report 02 Section 4), trained on the completed LOB corpus
 % (Report 02 Section 7.3: 43,185 ticks, 5 pretrain days x 3 coins). Training curves,
 % convergence, any architecture deviations from the AMM-ORL/DeepLOB design as written.
-
-\section{RL Agent Training}
-\label{sec:rl-training}
-
-\subsection{Primary agent (AMM-ORL design)}
-\label{sec:primary-agent}
-
-% CQL, full state/action/reward from Report 02 Section 4, trained on the RL-train block
-% (Report 02 Section 6.2). Hyperparameters, training curves, validation-slice tuning.
-
-\subsection{Secondary agent (handcrafted-feature benchmark)}
-\label{sec:secondary-agent}
-
-% Same reward/action/algorithm, state encoder swapped for the handcrafted features
-% (Report 02 Section 4). Isolates whether the learned order-book encoder helps.
-
-\section{Held-Out Test-Week Evaluation}
-\label{sec:evaluation}
-
-% Primary agent vs. secondary agent vs. AS benchmark (Report 02 Section 8), on the 4 test
-% days per coin. Per-coin results table/figures.
-
-\section{Volatility-Regime Behaviour}
-\label{sec:vol-behaviour}
-
-% What Report 02 Section 6.3 could not test via a held-out split (test week is
-% low-volatility-tercile only) is examined here using whatever the trained agent's own
-% behaviour across regimes actually shows, now that training has happened.
-
-\section{Synthesis}
-\label{sec:synthesis}
-
-% Connects back to Report 00 (does the trained policy resemble real identified market
-% makers' behaviour) and Report 01 (does it exploit the regimes characterized there).
-
-\section{Limitations}
-\label{sec:limitations}
-
-% Carried-forward and new limitations, following the same pattern as Reports 00-02.
+% Not blocked on anything: pretrains on the full LOB corpus (all book_diffs, unfiltered),
+% not on the market-maker candidate list, so it doesn't depend on the threshold question
+% still pending with the professor. Can start now.
 
 \end{document}
