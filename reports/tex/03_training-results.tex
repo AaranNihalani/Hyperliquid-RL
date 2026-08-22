@@ -1,0 +1,136 @@
+\documentclass[10pt,a4paper]{article}
+
+% --- Layout ---
+\usepackage[margin=2cm, top=2.5cm]{geometry}
+\usepackage{parskip}
+\usepackage{microtype}
+
+% --- Math ---
+\usepackage{amsmath, amssymb, amsthm}
+
+% --- Tables ---
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{tabularx}
+
+% --- Figures ---
+\usepackage{graphicx}
+\graphicspath{{/home/aaran/Hyperliquid-RL/notebooks/figures/training_results/}}
+\usepackage[section]{placeins}
+\usepackage{needspace}
+
+% --- Code ---
+\usepackage{listings}
+\usepackage{xcolor}
+\definecolor{codebg}{gray}{0.93}
+\definecolor{midgray}{gray}{0.40}
+\lstset{
+  basicstyle=\ttfamily\small,
+  backgroundcolor=\color{codebg},
+  frame=single, framerule=0pt,
+  breaklines=true,
+  columns=flexible,
+  keywordstyle=\bfseries,
+  commentstyle=\color{midgray}\itshape,
+  showstringspaces=false,
+}
+
+% --- Widow/orphan control ---
+\clubpenalty=10000
+\widowpenalty=10000
+\displaywidowpenalty=10000
+
+% --- Sections ---
+\usepackage{titlesec}
+\titleformat{\section}{\large\bfseries}{\thesection.}{0.6em}{}[\titlerule]
+\titleformat{\subsection}{\normalsize\bfseries}{\thesubsection}{0.6em}{}
+\titleformat{\subsubsection}{\small\bfseries\itshape}{}{0em}{}
+\titlespacing{\section}{0pt}{1.4ex plus .2ex}{0.5ex}
+\titlespacing{\subsection}{0pt}{0.9ex}{0.3ex}
+\titlespacing{\subsubsection}{0pt}{0.6ex}{0.2ex}
+
+% --- Lists ---
+\usepackage{enumitem}
+\setlist{noitemsep, topsep=2pt, parsep=0pt}
+
+% --- Links ---
+\usepackage{hyperref}
+\definecolor{linkblue}{rgb}{0.08,0.18,0.55}
+\hypersetup{
+  colorlinks=true,
+  urlcolor=linkblue,
+  linkcolor=black,
+  citecolor=midgray,
+}
+
+% --- Header / Footer ---
+\usepackage{fancyhdr}
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{\small\textbf{Offline RL Training and Evaluation on Hyperliquid}}
+\rhead{\small Aaran Nihalani \textbullet\ UCL IFT}
+\cfoot{\small\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\renewcommand{\footrulewidth}{0pt}
+
+\begin{document}
+
+\begin{center}
+  {\LARGE\bfseries Offline RL Training and Evaluation for Market Making on Hyperliquid}
+\end{center}
+\vspace{0.4em}\hrule\vspace{0.8em}
+
+\section{Motivation}
+\label{sec:motivation}
+
+% Report 02 designed the training pipeline end to end but trained nothing; this report
+% executes that design and reports what actually happened. Ties back to Reports 00-02
+% without restating them.
+
+\section{Order-Book Encoder Pretraining}
+\label{sec:pretraining}
+
+% CNN/self-attention encoder (Section 4 of Report 02), trained on the completed LOB corpus
+% (Report 02 Section 7.3: 43,185 ticks, 5 pretrain days x 3 coins). Training curves,
+% convergence, any architecture deviations from the AMM-ORL/DeepLOB design as written.
+
+\section{RL Agent Training}
+\label{sec:rl-training}
+
+\subsection{Primary agent (AMM-ORL design)}
+\label{sec:primary-agent}
+
+% CQL, full state/action/reward from Report 02 Section 4, trained on the RL-train block
+% (Report 02 Section 6.2). Hyperparameters, training curves, validation-slice tuning.
+
+\subsection{Secondary agent (handcrafted-feature benchmark)}
+\label{sec:secondary-agent}
+
+% Same reward/action/algorithm, state encoder swapped for the handcrafted features
+% (Report 02 Section 4). Isolates whether the learned order-book encoder helps.
+
+\section{Held-Out Test-Week Evaluation}
+\label{sec:evaluation}
+
+% Primary agent vs. secondary agent vs. AS benchmark (Report 02 Section 8), on the 4 test
+% days per coin. Per-coin results table/figures.
+
+\section{Volatility-Regime Behaviour}
+\label{sec:vol-behaviour}
+
+% What Report 02 Section 6.3 could not test via a held-out split (test week is
+% low-volatility-tercile only) is examined here using whatever the trained agent's own
+% behaviour across regimes actually shows, now that training has happened.
+
+\section{Synthesis}
+\label{sec:synthesis}
+
+% Connects back to Report 00 (does the trained policy resemble real identified market
+% makers' behaviour) and Report 01 (does it exploit the regimes characterized there).
+
+\section{Limitations}
+\label{sec:limitations}
+
+% Carried-forward and new limitations, following the same pattern as Reports 00-02.
+
+\end{document}
