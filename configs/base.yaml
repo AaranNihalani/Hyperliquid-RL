@@ -48,10 +48,13 @@ env:
 
 agent:
   algorithm: CQL           # CQL | TD3BC | BC | AWAC
-  hidden_dims: [256, 256]
+  hidden_dims: [64, 64, 64, 64]  # matches CreditRL's validation-tuned network shape (Report 02
+                                 # Section 6.1); this project's own state design differs enough
+                                 # from CreditRL's that this should still be tuned on our own
+                                 # validation split once training is running, not assumed final
   learning_rate: 3.0e-4    # explicit decimal: bare "3e-4" parses as a YAML string under safe_load
   batch_size: 256
-  gamma: 0.99
+  gamma: 0.999             # matches CreditRL's validation-tuned value (Report 02 Section 6.1)
   n_steps: 1              # TD steps
   cql_alpha: 5.0          # CQL conservatism weight
 

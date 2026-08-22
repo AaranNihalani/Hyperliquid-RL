@@ -142,26 +142,9 @@ Both papers therefore support the config's existing choice of CQL, given a datas
 \section{CreditRL-Specific Reuse}
 \label{sec:creditrl}
 
-\subsection{Hyperparameter correspondence}
+\subsection{Hyperparameters}
 
-CreditRL's Appendix B.1 reports its full d3rlpy CQL hyperparameter table, tuned on a held-out validation set. Comparing directly against the project's own configured hyperparameters:
-
-\begin{center}
-\begin{tabular}{@{}lrrl@{}}
-\toprule
-\textbf{Parameter} & \textbf{This project} & \textbf{CreditRL (tuned)} & \textbf{Match} \\
-\midrule
-batch\_size          & 256   & 256   & exact \\
-n\_steps              & 1     & 1     & exact \\
-cql\_alpha (conservative\_weight) & 5.0 & 5   & exact \\
-learning\_rate (critic\_learning\_rate) & $3\times10^{-4}$ & $3\times10^{-4}$ & exact \\
-gamma                & 0.99  & 0.999 & close, not exact \\
-hidden\_dims          & [256, 256] & [64, 64, 64, 64] & differs \\
-\bottomrule
-\end{tabular}
-\end{center}
-
-Four of six compared parameters match CreditRL's validation-tuned values exactly. This is strong existing evidence for the current configuration, not something to second-guess without cause; the discount factor and network hidden-layer dimensions are flagged as open tuning questions rather than errors, since CreditRL's state dimensionality (roughly 16 features, mostly categorical or slowly varying) differs substantially from the state design in Section~\ref{sec:state}, and AMM-ORL uses a materially deeper network (a full CNN/self-attention feature extractor) for its order-book component, so neither paper's exact network shape transfers directly.
+With no validation-based tuning of our own yet, this project adopts CreditRL's CQL hyperparameters directly (Appendix B.1, tuned on their own held-out validation set) rather than an unmotivated default: batch size 256, 1 TD step, CQL conservatism weight 5.0, learning rate $3\times10^{-4}$, discount factor 0.999, and hidden layer sizes [64, 64, 64, 64]. The network size is the one value still worth revisiting once training is actually running: CreditRL's state is roughly 16 features, mostly categorical or slowly varying, considerably simpler than the order-book state design in Section~\ref{sec:state}, so this shape is a starting point rather than a final answer.
 
 \subsection{Pretrain/train/test split}
 \label{sec:split}
@@ -326,7 +309,7 @@ This mechanism can be checked directly rather than left as an inference from fil
   \item \textbf{LOB reconstruction has a small, traced residual.} 0.1\% of ticks on the validated day show a brief, self-resolving crossed book (Section~\ref{sec:lob}), caused by a rare gap in \texttt{book\_diffs}' own removal reporting coinciding with a window with no real trades to serve as a corrective signal. Judged acceptable for pretraining data given its size and traced cause rather than pursued further with an untested heuristic fix.
   \item \textbf{Test week cannot validate cross-regime generalization.} All four test-week days are low-volatility-tercile for all three coins (Section~\ref{sec:vol-ablation}), and this project's 19-day clean-day universe is too small to carve out a genuinely disjoint high-volatility test set without shrinking the RL-train block below usefulness. No held-out-split ablation is attempted for this reason; recent volatility is instead given to the policy directly as a state feature (Section~\ref{sec:state}), which lets it condition behaviour on the regime it observes but does not demonstrate that this generalizes to a regime never seen in training.
   \item \textbf{Action space omits size.} Only price offsets are modelled; AMM-ORL's action space also controls quoted size, which would require extending Report 00's heuristics (computed on price and presence, not calibrated size-setting) to support.
-  \item \textbf{gamma and hidden\_dims are open questions.} Neither CreditRL's nor AMM-ORL's network configuration transfers directly to this project's state dimensionality (Section~\ref{sec:creditrl}); both should be tuned on the validation split (Section~\ref{sec:creditrl}) rather than assumed.
+  \item \textbf{Network hidden-layer dimensions are an open question.} CreditRL's tuned network shape is adopted as the current default (Section~\ref{sec:creditrl}), but neither CreditRL's nor AMM-ORL's network configuration is guaranteed to transfer to this project's own state dimensionality once the order-book encoder is trained; it should be tuned on the validation split (Section~\ref{sec:creditrl}) rather than assumed final.
   \item \textbf{Full-scale dataset construction is unrun.} Section~\ref{sec:dataset} scopes and writes, but does not execute, the full 507-candidate construction, given \texttt{book\_diffs}' measured cost.
   \item \textbf{Test week is short.} At 4 days (Section~\ref{sec:split}), the test slice is the smallest of the three stages; it was sized by what remains in the clean weekday universe after pretrain and RL-train take their weeks, not chosen independently, and a longer analysis window would let it grow without touching the leakage-prevention structure itself.
   \item \textbf{AS benchmark has no adverse-selection term.} The model (Section~\ref{sec:as}) prices only diffusive inventory risk; ETH and SOL's uniform out-of-sample losses trace directly to short-term adverse price drift the model has no mechanism to price in. A model incorporating this (e.g.\ widening the spread with a measured adverse-selection proxy, in the spirit of Barone and Lillo's order-flow-autocorrelation proxy from Report 01) is a natural extension before treating the ETH/SOL results as a settled comparison point for the RL agent.
