@@ -58,7 +58,9 @@ CONFIG = yaml.safe_load(open(REPO / 'configs' / 'base.yaml'))
 TICK_S = CONFIG['env']['tick_freq_s']
 
 DATE, COIN = '2025-12-09', 'SOL'
-A, K, ETA = 13391826.552866379, 55.330966799868904, 0.006815478459778879
+# eta corrected to the per-coin calibration in as_eta_calibration.py (matches as_benchmark_full.py);
+# the price-ratio-scaled value this used originally has been superseded.
+A, K, ETA = 13391826.552866379, 55.330966799868904, 2.692843e-03
 
 
 def log(msg):
