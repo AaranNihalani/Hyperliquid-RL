@@ -295,6 +295,12 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--profile-one-day', type=str, default=None)
     parser.add_argument('--coin', type=str, default='BTC')
+    parser.add_argument('--dates', type=str, default=None,
+                         help="comma-separated dates to build, overriding PRETRAIN_DATES -- e.g. "
+                              "the 11 weekend/festival days outside the RL-relevant 19-day "
+                              "universe, added to the encoder pretraining corpus specifically "
+                              "since they were never allocated to RL-train/test in the first "
+                              "place and their real data is otherwise sitting unused")
     args = parser.parse_args()
 
     if args.profile_one_day:
@@ -304,9 +310,10 @@ def main():
         log(f"Profiling run complete: {len(df):,} snapshots -> {out}")
         return
 
-    log("WARNING: running all 5 pretrain days x 3 coins sequentially in the foreground. "
+    dates = args.dates.split(',') if args.dates else PRETRAIN_DATES
+    log(f"WARNING: running {len(dates)} day(s) x 3 coins sequentially in the foreground. "
         "Profile one day first (--profile-one-day) to size expected runtime before this.")
-    for date in PRETRAIN_DATES:
+    for date in dates:
         for coin in COINS:
             df = process_day_coin(date, coin)
             df.to_parquet(OUT_DIR / f'{date}_{coin}.parquet')

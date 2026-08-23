@@ -66,7 +66,9 @@ def load_day_coin(date: str, coin: str) -> pd.DataFrame:
 
 def raw_arrays(df: pd.DataFrame):
     """Returns (mid: (T,), features: (T, 4, N_LEVELS)) -- channels bid_px, bid_sz, ask_px, ask_sz,
-    normalized bid/ask price as fractional offset from that tick's own mid, size log1p'd."""
+    normalized bid/ask price as fractional offset from that tick's own mid, size log1p'd.
+    (An order-flow-imbalance channel was tried as a fifth feature and measured no improvement
+    over this 4-channel version -- see Report 03 Section 2 -- so kept at its simplest form.)"""
     bid_px = df[[f'bid_px_{i}' for i in range(N_LEVELS)]].to_numpy(dtype=np.float64)
     bid_sz = df[[f'bid_sz_{i}' for i in range(N_LEVELS)]].to_numpy(dtype=np.float64)
     ask_px = df[[f'ask_px_{i}' for i in range(N_LEVELS)]].to_numpy(dtype=np.float64)

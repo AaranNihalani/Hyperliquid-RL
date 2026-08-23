@@ -68,9 +68,19 @@ encoder:
   # Section 4; Report 03 Section 2). Self-supervised task: predict short-horizon mid-price
   # movement direction from the current LOB window, no manual labels needed.
   lob_snapshots_dir: data/processed/lob_snapshots
-  pretrain_days: ["2025-12-01", "2025-12-02", "2025-12-03", "2025-12-04"]
-  val_days: ["2025-12-05"]        # chronologically latest day held out, not randomly sampled --
-                                   # same principle used for every other split in this project
+  # training set extended with the 11 weekend/festival days outside the RL-relevant 19-day
+  # universe (Report 03 Section 2): these were never allocated to RL-train/test, so using them
+  # here doesn't touch that leakage boundary, and their real LOB data was otherwise sitting
+  # unused. val_days is left unchanged from the original 5-day corpus specifically, so this is a
+  # controlled comparison -- only the training set grows, the validation benchmark stays fixed.
+  pretrain_days: ["2025-12-01", "2025-12-02", "2025-12-03", "2025-12-04",
+                  "2025-12-06", "2025-12-07", "2025-12-13", "2025-12-14",
+                  "2025-12-20", "2025-12-21", "2025-12-24", "2025-12-25",
+                  "2025-12-27", "2025-12-28", "2025-12-30"]
+  val_days: ["2025-12-05"]        # chronologically latest day of the ORIGINAL 5-day corpus held
+                                   # out, not randomly sampled and not changed by the training-set
+                                   # extension above -- same principle used for every other split
+                                   # in this project, kept fixed here for a clean before/after
   window_ticks: 28                 # ~14 min at the 30s tick_freq_s above, matching the upper end
                                    # of Report 01's measured order-flow persistence horizon
                                    # (10.4 min BTC, 13.6 min ETH, 14.2 min SOL): a single shared

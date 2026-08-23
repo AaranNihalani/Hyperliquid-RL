@@ -1,28 +1,36 @@
 # Report 03 Plan
 
-## Actionable now
+## Actionable-now items — both done
 
-1. **Order-book encoder pretraining.** Trains on the full LOB reconstruction corpus (all
-   `book_diffs`, unfiltered) -- not on the market-maker candidate list, so it's independent of
-   the threshold decision pending with the professor. Corpus already built and validated (Report
-   02 §7.3: 43,185 ticks, 5 pretrain days x 3 coins). This is the actionable next step.
-2. **Motivation section.** Ties Report 02's design to actual execution; doesn't depend on any
-   results.
+1. **Order-book encoder pretraining** — done. CNN (Inception-style multi-scale block, following
+   Attn-LOB, Guo/Lin/Huang 2023) + 2-layer self-attention, 106,627 params. Trained on 4 pretrain
+   days, validated on the 5th (chronological holdout), pooled across BTC/ETH/SOL (34,164 train /
+   8,541 val windows). Self-supervised 3-class mid-price-movement task, absolute per-coin
+   data-derived threshold labeling (not a forced quantile split), class-weighted loss and
+   balanced-accuracy model selection (needed once the threshold labeling made "flat" the
+   majority class). Best validation balanced accuracy 40.9% vs. 33.3% chance, meaningful recall
+   on all three classes. Checkpoint: `experiments/20260823_030807_lob_encoder_pretrain/encoder_best.pt`.
+   Compared directly against Attn-LOB's own published results (70.2% recall) -- a real,
+   substantial gap. Two plausible fixes (shorter forecast horizon, explicit order-flow-imbalance
+   input) were tested and both produced no improvement (within run-to-run noise), pointing to
+   data volume (34K windows here vs. Attn-LOB's ~5M) as the likely explanation rather than a
+   fixable flaw in this project's design; both changes were reverted to keep the simpler version.
+   All of this is written up plainly in `reports/tex/03_training-results.tex` Section 2, compiled
+   and verified.
+2. **Motivation section** — done, written and compiled.
 
-`reports/tex/03_training-results.tex` currently contains only these two sections.
+Nothing else is actionable right now. Everything below is genuinely blocked, not just deferred:
+episode construction filters `book_diffs` to the market-maker candidate list, exactly what the
+professor's threshold answer will fix or change. Building it, training on it, and writing these
+sections before that answer is in risks retraining from scratch if the candidate set changes.
 
 ## Blocked pending the professor's threshold answer
 
-Episode construction (and therefore everything downstream of it) filters `book_diffs` to the
-market-maker candidate list -- exactly what the threshold answer will fix or change. Building
-that dataset, training on it, and writing these sections before the threshold is settled risks
-retraining from scratch if the candidate set changes. Add these back into Report 03 once
-unblocked, not before:
-
 3. **RL Agent Training**
-   - 3.1 Primary agent (AMM-ORL design): CQL, full state/action/reward from Report 02 §4,
-     trained on the 10-day RL-train block (2025-12-08 to 12-19, Report 02 §6.2), with the last
-     day of each constituent week (12-12, 12-19) held out for hyperparameter validation.
+   - 3.1 Primary agent (AMM-ORL design): CQL, full state/action/reward from Report 02 §4
+     (encoder embeddings now ready to attach), trained on the 10-day RL-train block
+     (2025-12-08 to 12-19, Report 02 §6.2), with the last day of each constituent week
+     (12-12, 12-19) held out for hyperparameter validation.
    - 3.2 Secondary agent (handcrafted-feature benchmark): same action/reward/algorithm as the
      primary agent, state encoder swapped for handcrafted features -- spread, order-book
      imbalance, recent mid-price move, and a volatility measure, per Spooner et al. (AAMAS

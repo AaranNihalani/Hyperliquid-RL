@@ -20,8 +20,10 @@ head used only for pretraining) is what feeds the RL agent's state once episode 
 runs.
 
 Per-tick CNN: the 40 raw features are naturally four 10-level vectors (bid price, bid size,
-ask price, ask size), stacked as 4 input channels. Three parallel conv branches (kernel sizes
-1, 3, 5) convolve along the level axis at different receptive-field scales before being
+ask price, ask size), stacked as 4 input channels. (A fifth, derived order-flow-imbalance
+channel was tried and measured no improvement -- see Report 03 Section 2 -- so this stays at
+its simplest defensible form.) Three parallel conv branches (kernel sizes 1, 3, 5) convolve
+along the level axis at different receptive-field scales before being
 concatenated and projected -- Attn-LOB's Inception module, in spirit if not exact channel
 counts (theirs were tuned to their own input width). A self-attention block then relates ticks
 to each other across the window; the last tick's contextualized embedding (informed by
