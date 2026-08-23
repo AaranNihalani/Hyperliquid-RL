@@ -3,20 +3,21 @@
 ## Actionable-now items — both done
 
 1. **Order-book encoder pretraining** — done. CNN (Inception-style multi-scale block, following
-   Attn-LOB, Guo/Lin/Huang 2023) + 2-layer self-attention, 106,627 params. Trained on 4 pretrain
-   days, validated on the 5th (chronological holdout), pooled across BTC/ETH/SOL (34,164 train /
-   8,541 val windows). Self-supervised 3-class mid-price-movement task, absolute per-coin
-   data-derived threshold labeling (not a forced quantile split), class-weighted loss and
-   balanced-accuracy model selection (needed once the threshold labeling made "flat" the
-   majority class). Best validation balanced accuracy 40.9% vs. 33.3% chance, meaningful recall
-   on all three classes. Checkpoint: `experiments/20260823_030807_lob_encoder_pretrain/encoder_best.pt`.
-   Compared directly against Attn-LOB's own published results (70.2% recall) -- a real,
-   substantial gap. Two plausible fixes (shorter forecast horizon, explicit order-flow-imbalance
-   input) were tested and both produced no improvement (within run-to-run noise), pointing to
-   data volume (34K windows here vs. Attn-LOB's ~5M) as the likely explanation rather than a
-   fixable flaw in this project's design; both changes were reverted to keep the simpler version.
-   All of this is written up plainly in `reports/tex/03_training-results.tex` Section 2, compiled
-   and verified.
+   Attn-LOB, Guo/Lin/Huang 2023) + 2-layer self-attention, 106,627 params. Self-supervised 3-class
+   mid-price-movement task, absolute per-coin data-derived threshold labeling, class-weighted
+   loss and balanced-accuracy model selection. Compared directly against Attn-LOB's own published
+   results (70.2% recall) -- a real, substantial gap, stated plainly in the report.
+   Three fixes were tested empirically rather than assumed: shorter forecast horizon and explicit
+   order-flow-imbalance input both produced no improvement (within run-to-run noise) and were
+   reverted; expanding the training corpus from 5 to 15 days (the 11 weekend/festival days
+   outside the RL-relevant 19-day universe, never allocated to RL-train/test so no leakage risk)
+   genuinely helped -- 40.9% to 43.6% best validation balanced accuracy vs. 33.3% chance, a clean
+   comparison since the size-normalization scaler and label threshold are both fixed from the
+   original 4-day reference regardless of corpus size, isolating data volume as the only variable
+   that changes. Even at 128,115 windows the corpus is still ~39x smaller than Attn-LOB's ~5M,
+   consistent with the modest size of the gain. Checkpoint:
+   `experiments/20260823_142942_lob_encoder_pretrain/encoder_best.pt` (trained on the full 15-day
+   corpus). Written up in `reports/tex/03_training-results.tex` Section 2, compiled and verified.
 2. **Motivation section** — done, written and compiled.
 
 Nothing else is actionable right now. Everything below is genuinely blocked, not just deferred:

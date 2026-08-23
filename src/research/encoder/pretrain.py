@@ -178,13 +178,19 @@ def run():
     log(f"run dir: {run_dir}, device: {DEVICE}")
 
     train_days, val_days = ENC_CFG['pretrain_days'], ENC_CFG['val_days']
+    ref_days = ENC_CFG['threshold_reference_days']
 
     train_X, train_y, val_X, val_y = [], [], [], []
     for coin in COINS:
-        Xtr, ytr, size_mean, size_std, fwd_ret_tr, alpha = build_dataset(train_days, coin)
-        Xva, yva, _, _, _, _ = build_dataset(val_days, coin, size_mean, size_std, fwd_ret_tr)
+        # fixed reference (always the original 4 days) sets the size scaler and label threshold;
+        # both the actual (possibly larger) train set and val reuse these same fixed values, so
+        # growing train_days changes only how much data the model sees, not what the task is
+        _, _, size_mean, size_std, fwd_ret_ref, alpha = build_dataset(ref_days, coin)
+        Xtr, ytr, _, _, _, _ = build_dataset(train_days, coin, size_mean, size_std, fwd_ret_ref)
+        Xva, yva, _, _, _, _ = build_dataset(val_days, coin, size_mean, size_std, fwd_ret_ref)
         log(f"{coin}: {len(ytr)} train windows, {len(yva)} val windows "
-            f"(size scaler mean={size_mean:.3f} std={size_std:.3f}, label threshold alpha={alpha:.2e})")
+            f"(size scaler mean={size_mean:.3f} std={size_std:.3f}, label threshold alpha={alpha:.2e}, "
+            f"both fixed from the {len(ref_days)}-day reference)")
         train_X.append(Xtr); train_y.append(ytr)
         val_X.append(Xva); val_y.append(yva)
 

@@ -81,6 +81,14 @@ encoder:
                                    # out, not randomly sampled and not changed by the training-set
                                    # extension above -- same principle used for every other split
                                    # in this project, kept fixed here for a clean before/after
+  threshold_reference_days: ["2025-12-01", "2025-12-02", "2025-12-03", "2025-12-04"]
+                                   # the ORIGINAL 4 training days, used only to fix the
+                                   # size-normalization scaler and the per-coin label threshold
+                                   # (alpha), regardless of how large pretrain_days grows: both
+                                   # depend on the training return distribution, so recomputing
+                                   # them from an expanded training set would silently change
+                                   # what "flat" means for the validation set too, confounding a
+                                   # data-volume comparison with a label-definition change
   window_ticks: 28                 # ~14 min at the 30s tick_freq_s above, matching the upper end
                                    # of Report 01's measured order-flow persistence horizon
                                    # (10.4 min BTC, 13.6 min ETH, 14.2 min SOL): a single shared
