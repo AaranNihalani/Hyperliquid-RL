@@ -118,6 +118,71 @@ def run_as_backtest(date, coin, A, k, eta, day_sigma, lot_size=LOT_SIZE, snapsho
     return pd.DataFrame(snapshots)
 
 
+def run_as_backtest_infinite(date, coin, A, k, gamma, day_sigma, lot_size=LOT_SIZE, snapshot_s=30):
+    """Infinite-horizon variant, per the professor's feedback that T is arbitrarily anchored to
+    the volume-trough day boundary while trading is actually continuous 24h. Substituting T=infinity
+    into the finite-horizon spread formula above doesn't work (it's linear in T-t and diverges);
+    the actual infinite-horizon solution comes from Gueant, Lehalle & Fernandez-Tapia (2013),
+    "Dealing with the Inventory Risk" (papers/Dealing with the Inventory Risk.pdf), Theorem 2 /
+    Proposition 3 -- a closed-form continuous-relaxation approximation to the exact eigenvalue
+    solution, verified directly against the paper text:
+
+        delta_b_inf(q) = (1/gamma)*ln(1+gamma/k) + ((2q+1)/2)*sqrt[(sigma^2*gamma)/(2*k*A)*(1+gamma/k)^(1+k/gamma)]
+        delta_a_inf(q) = (1/gamma)*ln(1+gamma/k) - ((2q-1)/2)*sqrt[(sigma^2*gamma)/(2*k*A)*(1+gamma/k)^(1+k/gamma)]
+
+    where q is inventory measured in whole lots (Gueant's model treats inventory as a discrete
+    integer count of a base order size, not a continuous quantity). Quoting convention confirmed
+    directly from the paper's model-setup section: delta_b* = s - sb* and delta_a* = sa* - s, i.e.
+    bid = mid - delta_b_inf(q), ask = mid + delta_a_inf(q). No T-t term anywhere -- spread and
+    skew depend only on current inventory, sigma, gamma (risk aversion, same role as eta above),
+    and the arrival-intensity parameters k/A. Same event-driven fill simulation as the
+    finite-horizon backtest above, for a like-for-like comparison."""
+    next_date = (pd.Timestamp(date) + pd.Timedelta(days=1)).strftime('%Y-%m-%d')
+    frames = [read_trades(str(TRADES), date=date, coins=[coin])]
+    try:
+        frames.append(read_trades(str(TRADES), date=next_date, coins=[coin]))
+    except ValueError:
+        pass
+    df = pd.concat(frames, ignore_index=True)
+    df = df.sort_values('time', kind='mergesort').reset_index(drop=True)
+
+    day_start = pd.Timestamp(date) + pd.Timedelta(hours=6)
+    day_end = day_start + pd.Timedelta(days=1)
+    df = df[(df['time'] >= day_start) & (df['time'] < day_end)].reset_index(drop=True)
+
+    base = (1 / gamma) * np.log(1 + gamma / k)
+    vol_term = np.sqrt((day_sigma ** 2 * gamma) / (2 * k * A) * (1 + gamma / k) ** (1 + k / gamma))
+
+    q, cash, mid = 0.0, 0.0, df['px'].iloc[0]
+    snapshots = []
+    next_snapshot = day_start + pd.Timedelta(seconds=snapshot_s)
+    n_buy_fills = n_sell_fills = 0
+
+    for row in df.itertuples(index=False):
+        t, px = row.time, row.px
+        q_lots = q / lot_size
+
+        delta_b = base + (2 * q_lots + 1) / 2 * vol_term
+        delta_a = base - (2 * q_lots - 1) / 2 * vol_term
+        bid, ask = mid - delta_b, mid + delta_a
+
+        if px <= bid:
+            q += lot_size; cash -= bid * lot_size; n_buy_fills += 1
+        elif px >= ask:
+            q -= lot_size; cash += ask * lot_size; n_sell_fills += 1
+        mid = px
+
+        if t >= next_snapshot:
+            snapshots.append({
+                'time': t, 'mid': mid, 'bid': bid, 'ask': ask, 'spread': ask - bid,
+                'inventory': q, 'cash': cash, 'mtm_equity': cash + q * mid,
+                'n_buy_fills': n_buy_fills, 'n_sell_fills': n_sell_fills,
+            })
+            next_snapshot += pd.Timedelta(seconds=snapshot_s)
+
+    return pd.DataFrame(snapshots)
+
+
 if __name__ == '__main__':
     log(f"Calibrating kappa/A on {COIN} {DATE}...")
     df_full = read_trades(str(TRADES), date=DATE, coins=[COIN])

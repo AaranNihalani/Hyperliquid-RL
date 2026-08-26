@@ -30,7 +30,7 @@ WEIGHTS = {
     'maker_ratio': 0.25, 'two_sided_coverage': 0.25, 'alo_frac': 0.15, 'quote_uptime': 0.15,
     'active_days': 0.10, 'inv_inventory': 0.07, 'inv_lifetime': 0.03,
 }
-CANDIDATE_PERCENTILE = 0.97
+CANDIDATE_PERCENTILE = 0.99
 
 log("Loading feature table and daily book-presence data...")
 f = pd.read_parquet(OUT_DIR / 'market_maker_features.parquet')

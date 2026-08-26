@@ -92,15 +92,16 @@ ax.set_xlabel('top-quantile threshold (%, log scale, tightest on the right)')
 ax.set_ylabel('fraction of candidates in this quantile')
 ax.set_ylim(0, 1.0)
 
-# mark the natural thresholds: 3% is the loosest point still inside the stable ~50/50
-# plateau (adopted as the final candidate cutoff, Section 5), 0.3% is roughly where that
-# plateau ends; 1% and 0.5% are shown as lighter intermediate reference points within it.
-# Labelled inside the axes (white-boxed text) rather than above it, so they never collide
-# with the title regardless of layout engine.
-threshold_marks = [(3.0, '3% (adopted)', '#C0392B', '-', 1.6),
-                    (1.0, '1%', '#444444', '--', 0.8),
+# mark the natural thresholds: 1% is the loosest point where a genuinely clean elite/noise
+# split emerges (adopted as the final candidate cutoff, Section 5); 0.3% is roughly where that
+# plateau ends; 0.5% is a lighter intermediate reference point within it; 3% is shown as a
+# looser reference point where the split is not yet clean, for direct visual contrast against
+# the adopted cutoff. Labelled inside the axes (white-boxed text) rather than above it, so they
+# never collide with the title regardless of layout engine.
+threshold_marks = [(1.0, '1% (adopted)', '#C0392B', '-', 1.6),
                     (0.5, '0.5%', '#444444', '--', 0.8),
-                    (0.3, '0.3% (plateau edge)', '#444444', '--', 1.2)]
+                    (0.3, '0.3% (plateau edge)', '#444444', '--', 1.2),
+                    (3.0, '3% (looser reference)', '#888888', '--', 0.8)]
 for q_mark, label, color, ls, lw in threshold_marks:
     ax.axvline(q_mark, color=color, linewidth=lw, linestyle=ls, alpha=0.8, zorder=5)
     ax.text(q_mark, 0.985, label, rotation=90, ha='center', va='top',

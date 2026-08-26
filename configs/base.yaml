@@ -23,9 +23,13 @@ market_makers:
   two_sided_coverage_definition: conditional  # both_ns / any_ns (quoting time), not / window_ns
                            # (full calendar duration) -- isolates quoting *style* from quoting
                            # *uptime*, already captured separately by the quote_uptime heuristic
-  candidate_percentile: 0.97  # top (1 - this) by mm_score = final high-quality candidate set;
-                           # quality (median maker ratio) saturates around here on the cleaned
-                           # population while volume is still retained reasonably well
+  candidate_percentile: 0.99  # top (1 - this) by mm_score = final high-quality candidate set;
+                           # the HDBSCAN quantile sweep (Report 00) shows a genuinely clean
+                           # elite-cluster/noise split only from here down to ~0.3%; even at this
+                           # tighter cut the candidate pool retains a decent sample (per-professor
+                           # feedback: ~169 candidates, ~600M orders, ~8.4M trades), so the
+                           # volume-tradeoff that originally motivated the looser 3% cut doesn't
+                           # actually hold
   weights:                # composite mm_score = weighted sum of percentile-ranked heuristics
     maker_ratio: 0.25
     two_sided_coverage: 0.25

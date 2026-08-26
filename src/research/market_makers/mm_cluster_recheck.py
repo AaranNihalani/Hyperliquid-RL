@@ -50,7 +50,7 @@ for c in sorted(scored['cluster'].unique()):
 
 cand = scored[scored['score_is_mm']]
 ax.scatter(cand['pc1'], cand['pc2'], s=14, facecolors='none', edgecolors='#C0392B',
-           linewidths=0.6, label=f'final candidates (top 3%, n={len(cand)})')
+           linewidths=0.6, label=f'final candidates (top 1%, n={len(cand)})')
 ax.set_xlabel('PC1')
 ax.set_ylabel('PC2')
 ax.set_title('KMeans Clusters with Final Candidates Highlighted')
@@ -100,7 +100,7 @@ for i, lab in enumerate(unique_labels):
         ax.scatter(sub['pc1'], sub['pc2'], s=6, alpha=0.4, color=cmap(i % 10), label=f'cluster {lab}')
 cand = scored[scored['score_is_mm']]
 ax.scatter(cand['pc1'], cand['pc2'], s=14, facecolors='none', edgecolors='#C0392B',
-           linewidths=0.6, label=f'final candidates (top 3%, n={len(cand)})')
+           linewidths=0.6, label=f'final candidates (top 1%, n={len(cand)})')
 ax.set_xlabel('PC1')
 ax.set_ylabel('PC2')
 ax.set_title(f'HDBSCAN Cross-Check ({n_clusters} clusters + noise)')

@@ -41,10 +41,11 @@ plt.rcParams.update({
 
 MIN_ORDERS      = 50
 MIN_ACTIVE_DAYS = 3
-# Top 3% by mm_score: on the cleaned population, quality saturates around here (median maker
-# ratio 0.996, close to the eventual 0.9996 plateau at top-1%) while retaining substantially
-# more volume than tighter cutoffs -- see the quantile sweep this script logs.
-CANDIDATE_PERCENTILE = 0.97
+# Top 1% by mm_score: the loosest cutoff where an independent HDBSCAN cross-check resolves into
+# a genuinely clean elite-cluster/noise split (Report 00 Section 6) rather than a transitional,
+# contaminated one; quality also keeps improving meaningfully out to here (median maker ratio
+# 0.9996), not just up to a mid-range plateau -- see the quantile sweep this script logs.
+CANDIDATE_PERCENTILE = 0.99
 # An address that never once rested a visible order on the book (quote_uptime == 0) cannot be
 # a market maker under any definition, regardless of order/trade volume -- required in addition
 # to the order/day floor above.

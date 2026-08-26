@@ -170,7 +170,10 @@ for ax, coin in zip(axes, ['BTC', 'ETH', 'SOL']):
     ax2.grid(False)
     ax.set_ylabel('real MM spread (USD)', color='#5DA5DA')
     ax2.set_ylabel('AS spread (USD)', color='#F0A868')
-    ax.set_title(f'{coin} {r["date"]}: real market-maker spread vs.\\ AS model spread (corr {r["corr"]:.2f})')
+    # correlation deliberately not shown: both series are non-stationary (AS's spread is a
+    # deterministic decay, not a fluctuation around a stable level), so a Pearson correlation
+    # between them is not a meaningful statistic -- see Report 02 Section 8 for why
+    ax.set_title(f'{coin} {r["date"]}: real market-maker spread vs.\\ AS model spread')
     lines1, labels1 = ax.get_legend_handles_labels()
     lines2, labels2 = ax2.get_legend_handles_labels()
     ax.legend(lines1 + lines2, labels1 + labels2, loc='upper left', frameon=False, fontsize=8)

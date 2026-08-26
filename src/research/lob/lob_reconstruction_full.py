@@ -301,6 +301,10 @@ def main():
                               "universe, added to the encoder pretraining corpus specifically "
                               "since they were never allocated to RL-train/test in the first "
                               "place and their real data is otherwise sitting unused")
+    parser.add_argument('--pairs', type=str, default=None,
+                         help="comma-separated date:coin pairs for exact targeted builds "
+                              "(e.g. 2025-12-17:BTC,2025-12-10:ETH), instead of --dates' "
+                              "all-3-coins-per-date behaviour")
     args = parser.parse_args()
 
     if args.profile_one_day:
@@ -308,6 +312,14 @@ def main():
         out = OUT_DIR / f'profile_{args.profile_one_day}_{args.coin}.parquet'
         df.to_parquet(out)
         log(f"Profiling run complete: {len(df):,} snapshots -> {out}")
+        return
+
+    if args.pairs:
+        pairs = [p.split(':') for p in args.pairs.split(',')]
+        log(f"WARNING: running {len(pairs)} targeted (date, coin) pair(s) sequentially in the foreground.")
+        for date, coin in pairs:
+            df = process_day_coin(date, coin)
+            df.to_parquet(OUT_DIR / f'{date}_{coin}.parquet')
         return
 
     dates = args.dates.split(',') if args.dates else PRETRAIN_DATES

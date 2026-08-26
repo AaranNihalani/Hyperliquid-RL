@@ -56,8 +56,12 @@ COINS = ['BTC', 'ETH', 'SOL']
 # market-maker spread on 2025-12-11 (a med-vol day for all three, not a test day for any of
 # them), matching the model's spread AVERAGED OVER THE FULL TRADING DAY (not just its
 # start-of-day peak, and not derived by rescaling BTC's eta by a price ratio -- see
-# as_eta_calibration.py's module docstring for why both of those were dropped).
-ETA = {'BTC': 1.548408e-05, 'ETH': 2.452719e-04, 'SOL': 5.385778e-03}
+# as_eta_calibration.py's module docstring for why both of those were dropped). Recalibrated
+# against the 169-candidate (top-1%) set's real median MM spread (as_eta_calibration.py rerun):
+# BTC $90.50 (was $58 under the old 507-candidate/top-3% set), ETH $2.85 (was $2.30), SOL $0.17
+# (was $0.11) -- all higher, since the tighter candidate set drops noisier, tighter-quoting
+# addresses that pulled the old median down.
+ETA = {'BTC': 2.666280e-05, 'ETH': 3.281289e-04, 'SOL': 9.761214e-03}
 LOT_SIZES = {'BTC': 0.01, 'ETH': 0.1, 'SOL': 2.0}  # roughly comparable notional per coin
 
 

@@ -140,7 +140,7 @@ Three conditions must all hold for an address-coin pair to enter the scored univ
 \label{fig:thresholds}
 \end{figure}
 
-\paragraph{Justification of the order-count and active-days thresholds.} Table~\ref{tab:floor-orders} and Table~\ref{tab:floor-days} recompute the entire pipeline (percentile ranks, MM score, top-3\% cutoff) at alternative floor values and measure candidate-set overlap against the baseline, using the same methodology as \S\ref{sec:weight-sensitivity} applies to the composite weights. The resulting pattern is asymmetric and informative. \emph{Loosening} either floor leaves the candidate set essentially unchanged (100\%/99.6--99.8\% containment): it only admits additional low-quality entries, which the composite score already ranks at the bottom. \emph{Tightening} either floor beyond its current value begins to exclude genuine top-scoring addresses (overlap falls to 49.5\% at an order-count minimum of 150, and to 69.8\% at an active-days minimum of 10): some genuine market makers place comparatively few orders, or trade on comparatively few days, while still scoring highly on every other heuristic (top candidate \#2 in Fig.~\ref{fig:footprint} places only 5,142 quotes on the sample day, against candidate \#3's 761,231). The purpose of the activity floor is narrow: it excludes addresses with too little data to compute stable ratios at all, and is not intended to discriminate on quality, which is the role of the composite score (\S\ref{sec:threshold}). The values 50 and 3 are the tightest thresholds that do not yet exclude any member of the final candidate set; both were relaxed well below their current value with no resulting candidate loss, so they lie safely within this stable region rather than at an arbitrarily chosen boundary.
+\paragraph{Justification of the order-count and active-days thresholds.} Table~\ref{tab:floor-orders} and Table~\ref{tab:floor-days} recompute the entire pipeline (percentile ranks, MM score, top-1\% cutoff) at alternative floor values and measure candidate-set overlap against the baseline, using the same methodology as \S\ref{sec:weight-sensitivity} applies to the composite weights. The resulting pattern is asymmetric and informative. \emph{Loosening} either floor leaves the candidate set essentially unchanged (100\%/99.6--99.8\% containment): it only admits additional low-quality entries, which the composite score already ranks at the bottom. \emph{Tightening} either floor beyond its current value begins to exclude genuine top-scoring addresses (overlap falls to 49.7\% at an order-count minimum of 150, and to 69.8\% at an active-days minimum of 10): some genuine market makers place comparatively few orders, or trade on comparatively few days, while still scoring highly on every other heuristic (top candidate \#2 in Fig.~\ref{fig:footprint} places only 5,142 quotes on the sample day, against candidate \#3's 761,231). The purpose of the activity floor is narrow: it excludes addresses with too little data to compute stable ratios at all, and is not intended to discriminate on quality, which is the role of the composite score (\S\ref{sec:threshold}). The values 50 and 3 are the tightest thresholds that do not yet exclude any member of the final candidate set; both were relaxed well below their current value with no resulting candidate loss, so they lie safely within this stable region rather than at an arbitrarily chosen boundary.
 
 \begin{table}[h]
 \centering
@@ -148,12 +148,12 @@ Three conditions must all hold for an address-coin pair to enter the scored univ
 \toprule
 \textbf{Min.\ order count} & \textbf{Scored universe} & \textbf{Candidates} & \textbf{Overlap w/ baseline} & \textbf{Jaccard} \\
 \midrule
-20                 & 27,108 & 814 & 100.0\% & 0.623 \\
-30                 & 21,940 & 659 & 100.0\% & 0.769 \\
-\textbf{50 (used)} & 16,890 & 507 & 100.0\% & 1.000 \\
-75                 & 13,295 & 399 & 78.7\%  & 0.787 \\
-100                & 11,031 & 331 & 65.3\%  & 0.653 \\
-150                & 8,358  & 251 & 49.5\%  & 0.495 \\
+20                 & 27,108 & 272 & 100.0\% & 0.621 \\
+30                 & 21,940 & 220 & 100.0\% & 0.768 \\
+\textbf{50 (used)} & 16,890 & 169 & 100.0\% & 1.000 \\
+75                 & 13,295 & 133 & 78.7\%  & 0.787 \\
+100                & 11,031 & 111 & 65.7\%  & 0.657 \\
+150                & 8,358  & 84  & 49.7\%  & 0.497 \\
 \bottomrule
 \end{tabular}
 \caption{Candidate-set sensitivity to the order-count floor (active days fixed at 3).}
@@ -166,12 +166,12 @@ Three conditions must all hold for an address-coin pair to enter the scored univ
 \toprule
 \textbf{Min.\ active days} & \textbf{Scored universe} & \textbf{Candidates} & \textbf{Overlap w/ baseline} & \textbf{Jaccard} \\
 \midrule
-1                & 17,833 & 535 & 99.6\%  & 0.940 \\
-2                & 17,428 & 523 & 99.8\%  & 0.966 \\
-\textbf{3 (used)}& 16,890 & 507 & 100.0\% & 1.000 \\
-5                & 15,597 & 468 & 92.3\%  & 0.923 \\
-7                & 14,188 & 426 & 84.0\%  & 0.840 \\
-10               & 11,780 & 354 & 69.8\%  & 0.698 \\
+1                & 17,833 & 179 & 100.0\%  & 0.944 \\
+2                & 17,428 & 175 & 100.0\%  & 0.966 \\
+\textbf{3 (used)}& 16,890 & 169 & 100.0\% & 1.000 \\
+5                & 15,597 & 156 & 92.3\%  & 0.923 \\
+7                & 14,188 & 142 & 84.0\%  & 0.840 \\
+10               & 11,780 & 118 & 69.8\%  & 0.698 \\
 \bottomrule
 \end{tabular}
 \caption{Candidate-set sensitivity to the active-days floor (order count fixed at 50).}
@@ -230,18 +230,18 @@ Rank correlation is a weaker check than asking how many identified market makers
 \toprule
 \textbf{Weight scheme} & \textbf{n candidates} & \textbf{Overlap w/ baseline} & \textbf{Jaccard} & \textbf{Rank corr.} \\
 \midrule
-Documented (baseline)     & 507 & 100.0\% & 1.000 & 1.000 \\
-Equal weights              & 507 & 87.8\%  & 0.782 & 0.877 \\
-Maker-ratio dominant (0.5) & 507 & 84.6\%  & 0.733 & 0.956 \\
-Two-sided dominant (0.5)   & 507 & 82.6\%  & 0.704 & 0.986 \\
-Drop inventory/lifetime    & 507 & 87.0\%  & 0.770 & 0.985 \\
+Documented (baseline)     & 169 & 100.0\% & 1.000 & 1.000 \\
+Equal weights              & 169 & 72.2\%  & 0.565 & 0.877 \\
+Maker-ratio dominant (0.5) & 169 & 84.6\%  & 0.733 & 0.956 \\
+Two-sided dominant (0.5)   & 169 & 79.9\%  & 0.665 & 0.986 \\
+Drop inventory/lifetime    & 169 & 78.7\%  & 0.649 & 0.985 \\
 \bottomrule
 \end{tabular}
 \caption{Final candidate set under alternative weight schemes, against the documented-weights baseline.}
 \label{tab:weights}
 \end{table}
 
-Even under weight schemes that raise a single heuristic's weight to 0.5 (2$\times$ its documented value) or drop two heuristics to zero entirely, the candidate set retains \textbf{83--88\% overlap} with the baseline and rank correlation stays $\geq 0.88$. The identified set of high-quality market makers is not an artefact of the specific weights chosen.
+Even under weight schemes that raise a single heuristic's weight to 0.5 (2$\times$ its documented value) or drop two heuristics to zero entirely, the candidate set retains \textbf{72--85\% overlap} with the baseline and rank correlation stays $\geq 0.88$. The identified set of high-quality market makers is not an artefact of the specific weights chosen: with a smaller candidate set, each single reranking near the cutoff has more relative effect on the overlap percentage than it would at a looser threshold, but the underlying rank correlation, the more direct measure of whether the ordering itself is stable, remains high throughout.
 
 \subsection{Heuristic redundancy}
 \label{sec:redundancy}
@@ -273,18 +273,18 @@ The resulting cluster boundary (Fig.~\ref{fig:cluster}, PC1 $\approx 0$) separat
 \label{fig:cluster}
 \end{figure}
 
-This validation is strongest in the region of the distribution that determines the final candidate set: containment is \textbf{100\% at every tier} of the quantile sweep (Table~\ref{tab:quantiles}). An unsupervised method that never sees the composite weights independently corroborates the entire top of the score distribution, not merely its most extreme point. Fig.~\ref{fig:cand-cluster} makes this concrete: the 507 final candidates sit almost entirely within the MM-like cluster's densest corner (high PC1, high PC2), not scattered across it.
+This validation is strongest in the region of the distribution that determines the final candidate set: containment is \textbf{100\% at every tier} of the quantile sweep (Table~\ref{tab:quantiles}). An unsupervised method that never sees the composite weights independently corroborates the entire top of the score distribution, not merely its most extreme point. Fig.~\ref{fig:cand-cluster} makes this concrete: the 169 final candidates sit almost entirely within the MM-like cluster's densest corner (high PC1, high PC2), not scattered across it.
 
 \begin{figure}[htbp]
 \centering
 \includegraphics[width=0.75\linewidth]{08_candidates_on_clusters.png}
-\caption{The same KMeans clustering as Fig.~\ref{fig:cluster}, with the final top-3\% candidate set (Table~\ref{tab:quantiles}) outlined. The candidates cluster tightly in the upper-right corner of the MM-like cluster rather than spreading across it, foreshadowing the finer sub-structure HDBSCAN resolves below.}
+\caption{The same KMeans clustering as Fig.~\ref{fig:cluster}, with the final top-1\% candidate set (Table~\ref{tab:quantiles}) outlined. The candidates cluster tightly in the upper-right corner of the MM-like cluster rather than spreading across it, foreshadowing the finer sub-structure HDBSCAN resolves below.}
 \label{fig:cand-cluster}
 \end{figure}
 
 \paragraph{HDBSCAN cross-check.} KMeans forces every point into one of exactly $k$ clusters, so a 2-cluster result is not itself evidence that two natural groups exist; it is only ever the answer KMeans is permitted to give. HDBSCAN, a density-based method with no fixed cluster count and an explicit ``noise'' label for points that belong to no dense region, provides an independent check that is not subject to that constraint. Run on the same percentile-rank feature space (minimum cluster size 50, minimum samples 10), it does \emph{not} recover a clean two-cluster split: it finds 8 clusters plus a noise population of 1,739 rows (10.3\% of the scored universe). The result is qualitatively stable across a range of parameter choices (5--14 clusters, 7--14\% noise, minimum cluster size swept over 25, 50, 100, and 150): a clean bimodal split never appears at any setting tried.
 
-The finding is more informative than a simple pass/fail on ``two clusters.'' One small, dense sub-cluster (145 rows, mean MM score 0.889) sits at the extreme high-quality corner of the feature space and accounts for the single best-scoring pocket HDBSCAN finds; several smaller dense pockets nearby (clusters of 70--200 rows, mean MM score 0.72--0.82) capture further high-quality sub-groups. But the majority of the 507 final candidates, 58.6\%, fall in HDBSCAN's noise category rather than any dense cluster: high-MM score addresses that are real and correctly ranked, but not packed closely enough together in feature space to register as their own density region. Fig.~\ref{fig:hdbscan} shows this directly. This is consistent with, not contrary to, the composite-score methodology this report uses: KMeans's own silhouette score (0.238) already signalled that the population is more continuous than sharply bimodal, and a percentile-rank threshold is the appropriate tool for a population whose quality varies on a continuous gradient rather than splitting into a categorically separate class. Had HDBSCAN found the final candidates neatly packed into one or two dense clusters, that would have been surprising given the silhouette evidence already in hand; finding instead a small dense elite core plus a diffuse, still genuinely high-scoring periphery is the expected picture, not a failure of the check.
+The finding is more informative than a simple pass/fail on ``two clusters.'' One small, dense sub-cluster (145 rows, mean MM score 0.889) sits at the extreme high-quality corner of the feature space and accounts for the single best-scoring pocket HDBSCAN finds. \textbf{50.9\% of the 169 final candidates fall directly inside this one elite sub-cluster}; the remaining 49.1\% fall in HDBSCAN's noise category rather than any dense cluster, with no meaningful presence from any other cluster at this threshold: high-MM score addresses that are real and correctly ranked, but not packed closely enough together in feature space to register as their own density region. Fig.~\ref{fig:hdbscan} shows this directly. This is consistent with, not contrary to, the composite-score methodology this report uses: KMeans's own silhouette score (0.238) already signalled that the population is more continuous than sharply bimodal, and a percentile-rank threshold is the appropriate tool for a population whose quality varies on a continuous gradient rather than splitting into a categorically separate class. Had HDBSCAN found the final candidates neatly packed into one or two dense clusters, that would have been surprising given the silhouette evidence already in hand; finding instead a small dense elite core plus a genuinely clean noise-or-elite split at the adopted threshold is the expected picture, not a failure of the check.
 
 \begin{figure}[htbp]
 \centering
@@ -293,12 +293,12 @@ The finding is more informative than a simple pass/fail on ``two clusters.'' One
 \label{fig:hdbscan}
 \end{figure}
 
-The fixed 507-candidate cutoff answers whether HDBSCAN corroborates \emph{that} set; a sharper question is how cluster composition evolves as the ranking is restricted further, which a quantile sweep answers directly (Fig.~\ref{fig:quantile-composition}): order the full scored universe by MM score and track what fraction of each successively tighter top quantile belongs to each cluster. The two largest overall clusters (4,332 and 9,537 rows) contribute almost nothing near the top of the ranking, confirming they capture the broad middle of the population rather than its highest-scoring addresses, exactly as the containment result already implies. The 145-row elite sub-cluster climbs steadily as the quantile tightens, but the adopted top-3\% cutoff itself (\S\ref{sec:threshold}) still sits in a transitional zone: at that threshold the elite sub-cluster is only 28.6\% of candidates, with two further clusters (8.9\% and 2.2\%) still meaningfully present alongside a 58.6\% noise share. A genuinely clean two-way split, only the elite sub-cluster and noise, with every other cluster's contribution below 2\%, does not emerge until the top 1\% (50.9\% elite, 49.1\% noise) and holds through roughly the top 0.3\% (52.9\%/47.1\%), before fraying again at the top 0.2\% and reversing at the top 0.1\% (17 addresses, most plausibly a density estimate becoming unstable at this sample size rather than a genuine trend reversal). No cluster reaches an outright majority at any quantile tested, tightest or loosest. The top-3\% cutoff this report adopts therefore trades a small amount of compositional purity, some contamination from smaller clusters that a tighter 1\% cutoff would exclude, for a substantially larger and more diverse candidate pool (507 addresses against 169): a deliberate choice, since the volume of downstream RL training data this population supports comes predominantly from the time dimension (up to 31 days per candidate) rather than candidate count alone, so the loss from including a wider, still genuinely high-scoring population is smaller than the diversity gained. Either way, the underlying finding stands: this is further evidence for a continuous gradient, not a categorical split the composite score is cutting through arbitrarily.
+The fixed 169-candidate cutoff answers whether HDBSCAN corroborates \emph{that} set; a sharper question is how cluster composition evolves as the ranking is restricted further, which a quantile sweep answers directly (Fig.~\ref{fig:quantile-composition}): order the full scored universe by MM score and track what fraction of each successively tighter top quantile belongs to each cluster. The two largest overall clusters (4,332 and 9,537 rows) contribute almost nothing near the top of the ranking, confirming they capture the broad middle of the population rather than its highest-scoring addresses, exactly as the containment result already implies. The 145-row elite sub-cluster climbs steadily as the quantile tightens, and the adopted top-1\% cutoff (\S\ref{sec:threshold}) sits exactly where a genuinely clean two-way split first emerges: only the elite sub-cluster and noise are meaningfully present (50.9\%/49.1\%), every other cluster's contribution below 2\%. This clean split holds through roughly the top 0.3\% (52.9\%/47.1\%), before fraying at the top 0.2\% and reversing at the top 0.1\% (17 addresses, most plausibly a density estimate becoming unstable at this sample size rather than a genuine trend reversal). A looser cutoff shows why 1\% is the right place to draw the line rather than an arbitrary one: at the top 3\% the elite sub-cluster is only 28.6\% of candidates, with two further clusters (8.9\% and 2.2\%) still meaningfully present alongside a 58.6\% noise share, a transitional zone rather than a clean split. No cluster reaches an outright majority at any quantile tested, tightest or loosest. This is further evidence for a continuous gradient, not a categorical split the composite score is cutting through arbitrarily, and the adopted threshold sits at the loosest point where that gradient nonetheless resolves into a clean elite-versus-noise picture rather than a contaminated one.
 
 \begin{figure}[htbp]
 \centering
 \includegraphics[width=\linewidth]{10_quantile_cluster_composition.png}
-\caption{HDBSCAN cluster composition of the top-$X\%$ of the scored universe by MM score, as $X$ tightens from 100\% to 0.1\% (log scale, tightest on the right). The adopted top-3\% cutoff (solid red) still carries meaningful contamination from smaller clusters; a clean two-way split between the elite sub-cluster (purple) and noise (light grey) only emerges around the top 1\% and holds to roughly the top 0.3\% (reference marks), before fraying at the tightest quantiles tested. No cluster claims an outright majority at any threshold.}
+\caption{HDBSCAN cluster composition of the top-$X\%$ of the scored universe by MM score, as $X$ tightens from 100\% to 0.1\% (log scale, tightest on the right). The adopted top-1\% cutoff (solid red) sits exactly where a clean two-way split between the elite sub-cluster (purple) and noise (light grey) first emerges, and holds to roughly the top 0.3\% (reference marks) before fraying at the tightest quantiles tested; the looser top-3\% (grey reference) still carries meaningful contamination from smaller clusters. No cluster claims an outright majority at any threshold.}
 \label{fig:quantile-composition}
 \end{figure}
 
@@ -324,7 +324,7 @@ Top 1\%  & 169   & 100\% & 1.000 & 0.942 & 0.60B & 8.4M \\
 \label{tab:quantiles}
 \end{table}
 
-Quality saturates well before the available volume is exhausted. Median maker ratio rises sharply from top-5\% to top-3\% (0.978 $\to$ 0.996) at a moderate cost of 19\% of order volume, then changes little from top-3\% to top-2\% (0.996 $\to$ 0.997) while costing a further 28\% of order volume: tightening beyond the top 3\% yields negligible further improvement in quality at a substantial cost in volume. \textbf{Top 3\% by MM score} is adopted as the final candidate set: \textbf{507 address-coin rows, 338 distinct addresses, 1.87B order events, 17.4M trades}, median maker ratio 0.996, active every day of the month at the median.
+Quality keeps improving meaningfully all the way down to the top 1\%, not just up to a mid-range plateau: median maker ratio rises from 0.978 (top 5\%) through 0.996 (top 3\%) to effectively 1.000 (top 1\%), and median two-sided coverage improves substantially over the same range (0.749 $\to$ 0.764 $\to$ 0.942), a much larger jump than maker ratio alone suggests. This is corroborated independently by the HDBSCAN cross-check above: a genuinely clean elite-versus-noise split in the unsupervised clustering only emerges at the top 1\%, not at looser cuts. \textbf{Top 1\% by MM score} is adopted as the final candidate set: \textbf{169 address-coin rows, 100 distinct addresses, 596.5M order events, 8.35M trades}, median maker ratio effectively 1.000, active every day of the month at the median. This remains a substantial sample for the downstream RL training data this population supports, since that volume comes predominantly from the time dimension (up to 31 days per candidate) rather than candidate count alone.
 
 Two-sided coverage reaches only a median of 0.764 in this final set, not close to 1.0, for two reasons rather than a measurement flaw. First, it requires \emph{simultaneous} presence on both sides while quoting, a strictly harder bar than either-side presence (quote uptime) or maker ratio. Second, at the volumes observed here (one top candidate placed 761,231 new quotes in a single day, roughly one every 113ms), Hyperliquid's cancel-then-place order mechanics leave a brief gap on one side between every cancellation and its replacement; millions of such sub-millisecond gaps accumulate into a non-trivial fraction of total quoting time. A market maker deliberately pulling one side during a sharp move is also standard risk management, not a defect, so a moderate value well above the population baseline (rather than exactly 1.0) is the expected signature of realistic quoting behaviour.
 
@@ -340,7 +340,7 @@ Two-sided coverage reaches only a median of 0.764 in this final set, not close t
 
 3,221 addresses are active (scored) in more than one coin. Pairwise MM score correlation across coins: BTC--ETH 0.857, BTC--SOL 0.825, ETH--SOL 0.859; an address's MM-ness in one instrument strongly predicts it in another, despite each coin having distinct order flow and price dynamics.
 
-Within the final candidate set, \textbf{106 of the 338} distinct addresses are simultaneously high-quality market makers in more than one coin. Addresses that made the cut in one coin but not another still scored a median 0.768 in the coin where they \emph{did not} qualify (population median: 0.475); near-misses are still clearly MM-like elsewhere, not scattered noise.
+Within the final candidate set, \textbf{44 of the 100} distinct addresses are simultaneously high-quality market makers in more than one coin. Addresses that made the cut in one coin but not another still scored a median 0.768 in the coin where they \emph{did not} qualify (population median: 0.475); near-misses are still clearly MM-like elsewhere, not scattered noise.
 
 \section{Limitations}
 \label{sec:limitations}
@@ -348,7 +348,7 @@ Within the final candidate set, \textbf{106 of the 338} distinct addresses are s
 \begin{itemize}
   \item \textbf{Pseudonymity / sub-account fragmentation.} A single address may represent an individual, a bot, or a sub-account of a larger operation (Albers et al.). Candidate \#3's dual-layer quote pattern (Fig.~\ref{fig:footprint}) is a concrete instance: genuine market-making at the touch, bundled with what looks like a separate deep standing-bid strategy under the same address.
   \item \textbf{No ground truth.} Every validation here is internal: statistical separation, clustering agreement, cross-coin consistency, visual inspection. None of it is checked against an external label, since none exists in this dataset.
-  \item \textbf{Possible false positives.} Arbitrage strategies or particularly regular TWAP-adjacent flow could plausibly score moderately on these heuristics without being genuine liquidity providers; the top-3\% cutoff (median maker ratio 0.996) mitigates but does not eliminate this risk.
+  \item \textbf{Possible false positives.} Arbitrage strategies or particularly regular TWAP-adjacent flow could plausibly score moderately on these heuristics without being genuine liquidity providers; the top-1\% cutoff (median maker ratio effectively 1.000) mitigates but does not eliminate this risk.
   \item \textbf{Weakest heuristics.} Inventory turnover ratio and median order lifetime were the least cleanly separated of the seven (Fig.~\ref{fig:heuristics}) and carry the lowest composite weights (0.07, 0.03) accordingly.
 \end{itemize}
 
