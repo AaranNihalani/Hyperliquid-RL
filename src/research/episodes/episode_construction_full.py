@@ -40,14 +40,25 @@ sys.path.insert(0, str(REPO))
 import yaml
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 from src.data.read_data import read_trades, read_orders, read_book_diffs
 
 CONFIG = yaml.safe_load(open(REPO / 'configs' / 'base.yaml'))
 ENV = CONFIG['env']
 COINS = CONFIG['data']['coins']
-DATE_START = CONFIG['data']['date_start']
-DATE_END = CONFIG['data']['date_end']
-DATES = [d.strftime('%Y-%m-%d') for d in pd.date_range(DATE_START, DATE_END)]
+# Report 01's 19-day clean weekday universe (Section 5): the 22 weekdays in the 30-day trading-day
+# window, minus Dec 24/25 and the trading day covering Dec 31 (starts Dec 30), all three excluded
+# for measured festival/holiday effects (bottom-tercile volume and volatility on all 3 coins).
+# Previously this used the raw calendar month (pd.date_range over date_start/date_end, 31 days,
+# 93 day-coin pairs) -- caught on review: that silently included weekends and festival days this
+# project excludes everywhere else for good reason (thin, anomalous trading), and building RL
+# episodes on days deliberately excluded from every other analysis in this project would
+# contradict that same methodology rather than extend it.
+DATES = ['2025-12-01', '2025-12-02', '2025-12-03', '2025-12-04', '2025-12-05',
+         '2025-12-08', '2025-12-09', '2025-12-10', '2025-12-11', '2025-12-12',
+         '2025-12-15', '2025-12-16', '2025-12-17', '2025-12-18', '2025-12-19',
+         '2025-12-22', '2025-12-23', '2025-12-26', '2025-12-29']
 TICK_S = ENV['tick_freq_s']
 
 # Report 01 findings, used directly in feature construction (see report Section 4 for citations)
@@ -72,8 +83,12 @@ def log(msg):
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
-def process_day_coin(date, coin):
+def process_day_coin(date, coin, tick_ms=None, hour_range=None):
     """Builds tick-level state/action/reward for every candidate active in `coin` on `date`.
+
+    tick_ms: episode sampling resolution in milliseconds (default: configs/base.yaml's
+    env.tick_freq_s, converted). hour_range: optional list of hours (0-23, in `date`'s own
+    frame) to restrict to, for profiling a single hour before committing to a full-day build.
 
     The 6:00-UTC trading day spans two calendar-date files (the last 6h fall on the next
     date's hours 0-5): every raw source below (trades, order_statuses, book_diffs) is loaded
@@ -82,10 +97,14 @@ def process_day_coin(date, coin):
     day -- caught by comparing a loaded file's actual timestamp span against the window it was
     assumed to cover, not trusted from the day-boundary arithmetic alone."""
     t0 = time.time()
+    tick_ms = tick_ms if tick_ms is not None else TICK_S * 1000
+    freq = f'{tick_ms}ms'
     addrs = set(CANDIDATES.loc[CANDIDATES['coin'] == coin, 'address'])
     next_date = (pd.Timestamp(date) + pd.Timedelta(days=1)).strftime('%Y-%m-%d')
     day_start = pd.Timestamp(date) + pd.Timedelta(hours=6)
     day_end = day_start + pd.Timedelta(days=1)
+    window_start = day_start if hour_range is None else day_start + pd.Timedelta(hours=hour_range[0])
+    window_end = day_end if hour_range is None else day_start + pd.Timedelta(hours=hour_range[-1] + 1)
 
     trade_frames = [read_trades(str(TRADES), date=date, coins=[coin], flatten_side_info=True)]
     try:
@@ -106,16 +125,18 @@ def process_day_coin(date, coin):
     orders = pd.concat(order_frames, ignore_index=True)
     isask_map = orders.drop_duplicates('oid').set_index('oid')['isAsk']
 
+    all_day_hours = [(date, h) for h in range(6, 24)] + [(next_date, h) for h in range(0, 6)]
+    day_hours = all_day_hours if hour_range is None else [all_day_hours[i] for i in hour_range]
+
     bd_frames = []
-    for d, hours in [(date, range(6, 24)), (next_date, range(0, 6))]:
-        for h in hours:
-            try:
-                bd_h = read_book_diffs(str(BOOKDIFFS), date=d, hour=h, coins=[coin])
-            except ValueError:
-                continue
-            bd_h = bd_h[bd_h['user'].isin(addrs) & (bd_h['diff_type'] == 'new')]
-            if len(bd_h):
-                bd_frames.append(bd_h)
+    for d, h in day_hours:
+        try:
+            bd_h = read_book_diffs(str(BOOKDIFFS), date=d, hour=h, coins=[coin])
+        except ValueError:
+            continue
+        bd_h = bd_h[bd_h['user'].isin(addrs) & (bd_h['diff_type'] == 'new')]
+        if len(bd_h):
+            bd_frames.append(bd_h)
     if not bd_frames:
         log(f"  [{date} {coin}] no book-diff quotes from any candidate, skipping")
         return pd.DataFrame()
@@ -130,7 +151,7 @@ def process_day_coin(date, coin):
     quotes['ts'] = pd.to_datetime(quotes['oid'].map(open_ts).astype('int64'))
     quotes = quotes.dropna(subset=['ts'])
 
-    ticks = pd.date_range(day_start, day_end, freq=f'{TICK_S}s', inclusive='left')
+    ticks = pd.date_range(window_start, window_end, freq=freq, inclusive='left')
 
     px_1s = trades.set_index('time')['px'].resample('1s').last().ffill()
     mid = px_1s.reindex(ticks, method='ffill')
@@ -140,7 +161,18 @@ def process_day_coin(date, coin):
     recent_vol = recent_vol.reindex(ticks, method='ffill')
     lo_cut, hi_cut = VOL_CUTS[coin]
 
-    episodes = []
+    # Writes each hour's episodes to its own parquet file as soon as one candidate's data for
+    # that hour is ready, instead of accumulating every candidate's full-window DataFrame in
+    # memory before a single concat+write at the end. Measured necessary at 70ms resolution: one
+    # hour x 63 BTC candidates alone peaked at 16.4GB RSS, so holding all ~24 hours x ~63
+    # candidates simultaneously (the original day-level design) would need on the order of
+    # 24x that -- far beyond this machine's 251GB RAM. One candidate's own full-window frame
+    # (built once, then split by hour below) costs a few tens of MB, not gigabytes, so this
+    # keeps peak memory close to one hour's worth of writer buffers rather than the whole
+    # window's worth of every candidate's data.
+    n_written = {}
+    writers = {}
+    out_paths = {}
     for addr in addrs & set(quotes['user'].unique()):
         addr_quotes = quotes[quotes['user'] == addr]
         bids = addr_quotes[addr_quotes['side'] == 'B'].groupby('ts')['px'].last()
@@ -162,21 +194,35 @@ def process_day_coin(date, coin):
 
         fills = pd.DataFrame(index=ticks)
         fills['signed_notional'] = own_tr['signed_sz'].mul(own_tr['px']).resample(
-            f'{TICK_S}s', origin=day_start).sum().reindex(ticks, fill_value=0.0)
+            freq, origin=window_start).sum().reindex(ticks, fill_value=0.0)
         fills['trading_pnl'] = (own_tr['signed_sz'] * (
             mid.reindex(own_tr.index, method='ffill') - own_tr['px']
-        )).resample(f'{TICK_S}s', origin=day_start).sum().reindex(ticks, fill_value=0.0)
+        )).resample(freq, origin=window_start).sum().reindex(ticks, fill_value=0.0)
         fills['traded_notional'] = (own_tr['sz'] * own_tr['px']).resample(
-            f'{TICK_S}s', origin=day_start).sum().reindex(ticks, fill_value=0.0)
+            freq, origin=window_start).sum().reindex(ticks, fill_value=0.0)
+
+        # Episodes are hour-long, not day-long (revised per the professor's rolling train/test
+        # scheme: 72 one-hour episodes = 3 days of training, next 24 = 1 day of test, slid
+        # forward through the whole clean-day universe -- addresses the too-few-test-windows
+        # problem a single fixed test week could not). market state (mid, recent_vol,
+        # recent_return, vol_regime) stays computed continuously across the whole day, since
+        # their rolling look-back windows need continuity across the hour boundary; only the
+        # agent's OWN accumulated state (inventory and everything derived from it) resets at
+        # each hour boundary, since each hour is now its own independent episode with a flat
+        # starting position, the same convention as the day-level episode's start-of-day reset.
+        hour_block = ticks.hour
+        hour_start_ts = ticks.floor('h')
 
         ep = pd.DataFrame(index=ticks)
         ep['address'], ep['coin'], ep['date'] = addr, coin, date
+        ep['episode_id'] = addr + '|' + coin + '|' + date + '|h' + pd.Series(
+            hour_block, index=ticks).astype(str).str.zfill(2)
         ep['mid'] = mid
         ep['recent_vol'] = recent_vol
         ep['recent_return'] = np.log(mid).diff()
-        ep['inventory'] = fills['signed_notional'].div(mid).cumsum()
-        ep['time_in_episode_s'] = (ticks - day_start).total_seconds()
-        ep['hour'] = ticks.hour
+        ep['inventory'] = fills.groupby(hour_block)['signed_notional'].cumsum().div(mid)
+        ep['time_in_episode_s'] = (ticks - hour_start_ts).total_seconds()
+        ep['hour'] = hour_block
         ep['dow'] = ticks.dayofweek
         ep['vol_regime'] = pd.cut(ep['recent_vol'], [-np.inf, lo_cut, hi_cut, np.inf],
                                    labels=[0, 1, 2]).astype(float)
@@ -184,43 +230,89 @@ def process_day_coin(date, coin):
         ep['ask_offset'] = own_ask - ep['mid']
         ep['quoted_spread'] = own_ask - own_bid
         ep['trading_pnl'] = fills['trading_pnl'].values
-        ep['holding_pnl'] = ep['inventory'].shift(1).fillna(0) * ep['mid'].diff().fillna(0)
+        ep['holding_pnl'] = (ep.groupby(hour_block)['inventory'].shift(1).fillna(0)
+                              * ep['mid'].diff().fillna(0))
         ep['inventory_cost'] = -ENV['inventory_penalty'] * ep['inventory'] ** 2
         ep['spread_cost'] = -ENV['spread_penalty'] * ep['quoted_spread'].fillna(0)
         ep['txn_cost'] = -(ENV['transaction_cost_bps'] / 1e4) * fills['traded_notional'].values
         ep['reward'] = (ep['trading_pnl'] + ep['holding_pnl'] + ep['inventory_cost']
                          + ep['spread_cost'] + ep['txn_cost'])
-        episodes.append(ep.reset_index(names='tick_time'))
+        ep = ep.reset_index(names='tick_time')
 
-    log(f"  [{date} {coin}] {len(episodes)} candidate-episodes, {time.time()-t0:.1f}s")
-    return pd.concat(episodes, ignore_index=True) if episodes else pd.DataFrame()
+        # split this one candidate's frame by hour and append each hour's rows to that hour's
+        # own parquet writer -- this candidate's full-window frame is discarded (goes out of
+        # scope) once this loop body finishes, before the next candidate's is built.
+        for h, chunk in ep.groupby('hour'):
+            if h not in writers:
+                out_paths[h] = OUT_DIR / f'{date}_{coin}_h{int(h):02d}_{tick_ms}ms.parquet'
+                table = pa.Table.from_pandas(chunk, preserve_index=False)
+                writers[h] = pq.ParquetWriter(str(out_paths[h]), table.schema)
+                writers[h].write_table(table)
+            else:
+                writers[h].write_table(pa.Table.from_pandas(chunk, preserve_index=False,
+                                                              schema=writers[h].schema))
+            n_written[h] = n_written.get(h, 0) + len(chunk)
+
+    for w in writers.values():
+        w.close()
+
+    total_rows = sum(n_written.values())
+    log(f"  [{date} {coin}] {total_rows:,} rows across {len(writers)} hour-files, "
+        f"{time.time()-t0:.1f}s")
+    return total_rows, list(out_paths.values())
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--profile-one-day', type=str, default=None,
                          help='Run a single (date, BTC) pair only, for memory/timing profiling.')
+    parser.add_argument('--profile-one-hour', type=str, default=None,
+                         help='Run a single hour of a single (date, coin) pair, for feasibility '
+                              'profiling at a given --tick-ms before committing to a full build.')
+    parser.add_argument('--hour', type=int, default=12,
+                         help='Trading-day-relative hour (0=06:00-07:00 UTC) for --profile-one-hour.')
+    parser.add_argument('--coin', type=str, default='BTC')
+    parser.add_argument('--tick-ms', type=int, default=None,
+                         help='Episode sampling resolution in ms (default: configs/base.yaml '
+                              'env.tick_freq_s). The professor\'s guidance: episodes should run '
+                              'at block time (~70ms) since the RL agent is meant to replicate '
+                              'high-frequency traders, not the RL environment\'s previous 30s '
+                              'decision frequency.')
     args = parser.parse_args()
 
-    if args.profile_one_day:
-        df = process_day_coin(args.profile_one_day, 'BTC')
-        out = OUT_DIR / f'profile_{args.profile_one_day}_BTC.parquet'
-        df.to_parquet(out)
-        log(f"Profiling run complete: {len(df):,} rows -> {out}")
+    if args.profile_one_hour:
+        t0 = time.time()
+        total_rows, paths = process_day_coin(args.profile_one_hour, args.coin, tick_ms=args.tick_ms,
+                                              hour_range=[args.hour])
+        log(f"Profiling run complete: {total_rows:,} rows, {time.time()-t0:.1f}s -> {paths}")
+        log(f"Extrapolated full-day (24h) estimate: {(time.time()-t0)*24:.0f}s "
+            f"({(time.time()-t0)*24/60:.1f} min) -- rough guide only, hours vary in busyness.")
         return
 
-    log(f"Dates: {DATES[0]} .. {DATES[-1]}, coins: {COINS}, workers: {N_WORKERS}")
-    tasks = [(d, c) for d in DATES for c in COINS]
-    frames = []
-    with ProcessPoolExecutor(max_workers=N_WORKERS) as ex:
-        futures = {ex.submit(process_day_coin, d, c): (d, c) for d, c in tasks}
-        for i, fut in enumerate(as_completed(futures), 1):
-            frames.append(fut.result())
-            log(f"  progress: {i}/{len(tasks)} (date, coin) pairs")
+    if args.profile_one_day:
+        total_rows, paths = process_day_coin(args.profile_one_day, 'BTC', tick_ms=args.tick_ms)
+        log(f"Profiling run complete: {total_rows:,} rows across {len(paths)} hour-files")
+        return
 
-    full = pd.concat(frames, ignore_index=True)
-    full.to_parquet(OUT_DIR / 'episodes_full.parquet')
-    log(f"Saved episodes_full.parquet ({len(full):,} rows)")
+    log(f"Dates: {DATES[0]} .. {DATES[-1]} ({len(DATES)} clean days), coins: {COINS}, "
+        f"tick_ms: {args.tick_ms or TICK_S*1000}, workers: {N_WORKERS}")
+    # Each task writes its own per-hour parquet files directly (see process_day_coin) rather
+    # than returning a DataFrame to concatenate here -- concatenating the whole corpus into one
+    # episodes_full.parquet at the end would hold the entire month in memory at once, exactly
+    # the problem the per-hour-file design was built to avoid. Downstream training code reads
+    # the many small per-(date, coin, hour) files directly instead.
+    tasks = [(d, c) for d in DATES for c in COINS]
+    total_rows, total_files = 0, 0
+    with ProcessPoolExecutor(max_workers=N_WORKERS) as ex:
+        futures = {ex.submit(process_day_coin, d, c, args.tick_ms): (d, c) for d, c in tasks}
+        for i, fut in enumerate(as_completed(futures), 1):
+            rows, paths = fut.result()
+            total_rows += rows
+            total_files += len(paths)
+            log(f"  progress: {i}/{len(tasks)} (date, coin) pairs, "
+                f"running total: {total_rows:,} rows across {total_files} files")
+
+    log(f"Done: {total_rows:,} total rows across {total_files} per-hour parquet files in {OUT_DIR}")
 
 
 if __name__ == '__main__':

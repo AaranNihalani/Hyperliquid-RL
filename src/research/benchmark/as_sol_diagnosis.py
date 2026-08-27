@@ -33,7 +33,8 @@ from src.data.read_data import read_trades
 
 DATE = '2025-12-09'
 COIN = 'SOL'
-A, K, ETA = 13391826.552866379, 55.330966799868904, 5.385778e-03
+A, K, ETA = 13391826.552866379, 55.330966799868904, 9.761214e-03  # eta recalibrated on the
+# 169-candidate (top-1%) set, as_eta_calibration.py rerun
 LOT_SIZE = 2.0
 
 
