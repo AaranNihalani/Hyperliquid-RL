@@ -34,6 +34,7 @@ import argparse
 import warnings
 warnings.filterwarnings('ignore')
 from pathlib import Path
+from concurrent.futures import ProcessPoolExecutor, as_completed
 
 REPO = Path(__file__).resolve().parent.parent.parent.parent
 BOOKDIFFS = REPO / 'data' / 'book_diffs'
@@ -70,9 +71,12 @@ def extract_snapshot(bid_book: SortedDict, ask_book: SortedDict, n_levels=N_LEVE
     return snap
 
 
-def process_day_coin(date, coin, tick_ms, hour_range=None):
+def process_day_coin(date, coin, tick_ms, hour_range=None, quiet=False):
     """hour_range: optional (date, [hours]) restriction for --profile-one-hour; None processes
-    the full 6:00-UTC-to-6:00-UTC trading day."""
+    the full 6:00-UTC-to-6:00-UTC trading day. quiet=True disables the per-row tqdm bars --
+    required when running multiple day-coin pairs in parallel worker processes, since several
+    tqdm bars writing to the same stdout/log file at once garbles into unreadable interleaved
+    output (the single-process case keeps them, for interactive profiling)."""
     t0 = time.time()
     day_start = pd.Timestamp(date) + pd.Timedelta(hours=6)
     day_end = day_start + pd.Timedelta(days=1)
@@ -85,7 +89,7 @@ def process_day_coin(date, coin, tick_ms, hour_range=None):
         day_hours = [(date, h) for h in range(6, 24)] + [(next_date, h) for h in range(0, 6)]
 
     bd_frames = []
-    for d, h in tqdm(day_hours, desc=f'{date} {coin}: reading book_diffs', unit='hour'):
+    for d, h in tqdm(day_hours, desc=f'{date} {coin}: reading book_diffs', unit='hour', disable=quiet):
         try:
             bd_h = read_book_diffs(str(BOOKDIFFS), date=d, hour=h, coins=[coin])
         except ValueError:
@@ -156,7 +160,7 @@ def process_day_coin(date, coin, tick_ms, hour_range=None):
     next_tr = safe_next(tr_iter)
 
     pbar = tqdm(total=len(bd), desc=f'{date} {coin}: reconstructing book', unit='row',
-                mininterval=5.0)
+                mininterval=5.0, disable=quiet)
     bd_iter = iter(bd.itertuples(index=False))
     next_bd = safe_next(bd_iter)
     n_processed = 0
@@ -225,6 +229,16 @@ def process_day_coin(date, coin, tick_ms, hour_range=None):
     return snap_df
 
 
+def _build_and_save(date, coin, tick_ms):
+    """Top-level, picklable wrapper for ProcessPoolExecutor: builds one day-coin pair quietly
+    and saves it, returning only a short status string (not the dataframe itself) so results
+    don't need to be pickled back through the pool -- each worker writes its own output file."""
+    df = process_day_coin(date, coin, tick_ms, quiet=True)
+    out = OUT_DIR / f'{date}_{coin}_{tick_ms}ms.parquet'
+    df.to_parquet(out)
+    return f'{date} {coin}: {len(df):,} snapshots -> {out.name}'
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--profile-one-hour', type=str, default=None,
@@ -237,6 +251,12 @@ def main():
                               "block-time range)")
     parser.add_argument('--dates', type=str, default=None,
                          help="comma-separated dates to build at full-day scale")
+    parser.add_argument('--workers', type=int, default=1,
+                         help="parallel day-coin pairs to build at once via ProcessPoolExecutor "
+                              "(each pair is fully independent -- separate book_diffs read, "
+                              "separate output file). Size from measured per-pair peak RSS "
+                              "(--profile-one-hour reports this) against free RAM, same as "
+                              "episode_construction_full.py's N_WORKERS.")
     args = parser.parse_args()
 
     if args.profile_one_hour:
@@ -257,11 +277,21 @@ def main():
         return
     dates = args.dates.split(',')
     coins = ['BTC', 'ETH', 'SOL']
-    log(f"Running {len(dates)} day(s) x {len(coins)} coins at {args.tick_ms}ms resolution.")
-    for date in dates:
-        for coin in coins:
+    tasks = [(d, c) for d in dates for c in coins]
+    log(f"Running {len(dates)} day(s) x {len(coins)} coins at {args.tick_ms}ms resolution, "
+        f"{args.workers} worker(s).")
+
+    if args.workers == 1:
+        for date, coin in tasks:
             df = process_day_coin(date, coin, args.tick_ms)
             df.to_parquet(OUT_DIR / f'{date}_{coin}_{args.tick_ms}ms.parquet')
+        return
+
+    with ProcessPoolExecutor(max_workers=args.workers) as ex:
+        futures = {ex.submit(_build_and_save, d, c, args.tick_ms): (d, c) for d, c in tasks}
+        for i, fut in enumerate(as_completed(futures), 1):
+            result = fut.result()
+            log(f"  progress: {i}/{len(tasks)} -- {result}")
 
 
 if __name__ == '__main__':
