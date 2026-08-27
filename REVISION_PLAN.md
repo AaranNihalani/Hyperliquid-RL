@@ -12,11 +12,23 @@ source of truth for "did we miss anything from the professor."
 | 2 | Noise cluster | **No action needed** (confirmation only) |
 | 3 | Conference/journal targets | **No action needed** (informational) |
 | 4a | AS spreads / correlation invalidity | **Done** |
-| 4b | Quote-vs-market figure (bid/ask vs Fig. 8 style) | **Blocked** — running (`lob_as_figure` tmux) |
-| 4c | Infinite-horizon AS variant (T → ∞) | **In progress** — formula verified, not yet implemented |
+| 4b | Quote-vs-market figure (bid/ask vs Fig. 8 style) | **Building now** — LOB data ready, figure script running |
+| 4c | Infinite-horizon AS variant (T → ∞) | **Running** — implemented, backtest in progress (`as_benchmark_1pct` tmux) |
 | 4d | κ/A fit R² for SOL and ETH | **Done** |
 | 5 | Adverse selection scope (flow toxicity out of scope) | **Done** |
-| 6 | Report 03 encoder input frequency (high-freq LOB, not 30s) | **Blocked** — full corpus rebuild not yet launched |
+| 6 | Report 03 encoder input frequency (high-freq LOB, not 30s) | **Running** — full corpus rebuild in progress (`lob_highfreq_full` tmux, restarted 2026-08-27 after an unexplained early death) |
+
+**2026-08-27 incident**: two background AS-benchmark jobs (finite rerun + infinite variant) were
+silently killed when the harness process restarted overnight, with no completion record and no
+results written. Separately, `lob_highfreq_full` died within its first minute on 2026-08-26 with
+no error in its log (no OOM in dmesg/journalctl found; this is a heavily shared 964-user machine,
+load average ~47 at time of writing, so a silent resource-pressure kill is plausible but
+unconfirmed) and sat idle for ~21.5 hours before being noticed and restarted. `lob_as_figure`
+finished successfully before any of this (all 3 target parquets exist in
+`data/processed/lob_snapshots/`). All jobs have been relaunched: the two AS-benchmark scripts via
+tmux (`as_benchmark_1pct`, chained so the infinite variant starts automatically after the finite
+one finishes) rather than Bash-background, specifically because tmux survived the harness restart
+and Bash-background did not.
 
 ---
 

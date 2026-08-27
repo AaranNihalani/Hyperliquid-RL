@@ -60,7 +60,10 @@ VOL_CUTS = {  # tercile cuts, hourly realized volatility, from Report 01 Section
     'ETH': (0.00365, 0.00600),
     'SOL': (0.00433, 0.00660),
 }
-N_WORKERS = 4  # placeholder -- MUST be re-sized after profiling one day (see module docstring)
+N_WORKERS = 6  # sized from --profile-one-day 2025-12-15: peak RSS 19.37GB/worker (measured via
+# /usr/bin/time -v), 14:33 wall time for one day-coin. Machine has 128 cores / ~204GB available;
+# 6 workers uses ~116GB, leaving headroom on this heavily shared machine (963 other users,
+# load average ~37 at time of sizing) rather than maxing out purely on this box's own free RAM.
 
 CANDIDATES = pd.read_csv(PROC / 'market_maker_candidates.csv')
 
@@ -207,8 +210,6 @@ def main():
         return
 
     log(f"Dates: {DATES[0]} .. {DATES[-1]}, coins: {COINS}, workers: {N_WORKERS}")
-    log("WARNING: N_WORKERS is a placeholder. Profile one day first (see module docstring) "
-        "before running the full month.")
     tasks = [(d, c) for d in DATES for c in COINS]
     frames = []
     with ProcessPoolExecutor(max_workers=N_WORKERS) as ex:

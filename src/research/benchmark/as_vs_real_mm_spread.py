@@ -59,11 +59,13 @@ plt.rcParams.update({
 CONFIG = yaml.safe_load(open(REPO / 'configs' / 'base.yaml'))
 TICK_S = CONFIG['env']['tick_freq_s']
 
-# per-coin: representative day, train-fitted A/k, day-average-calibrated eta
+# per-coin: representative day, train-fitted A/k (candidate-independent, unaffected by the 1%
+# threshold change), day-average-calibrated eta (recalibrated against the 169-candidate set --
+# must match as_benchmark_full.py's ETA dict)
 COIN_PARAMS = {
-    'BTC': dict(date='2025-12-17', A=42312.70912372557, K=0.1540479806920967, ETA=1.548408e-05),
-    'ETH': dict(date='2025-12-10', A=1210138.8880018585, K=2.976649268511238, ETA=2.452719e-04),
-    'SOL': dict(date='2025-12-09', A=13391826.552866379, K=55.330966799868904, ETA=5.385778e-03),
+    'BTC': dict(date='2025-12-17', A=42312.70912372557, K=0.1540479806920967, ETA=2.666280e-05),
+    'ETH': dict(date='2025-12-10', A=1210138.8880018585, K=2.976649268511238, ETA=3.281289e-04),
+    'SOL': dict(date='2025-12-09', A=13391826.552866379, K=55.330966799868904, ETA=9.761214e-03),
 }
 
 
