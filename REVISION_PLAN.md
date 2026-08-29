@@ -323,39 +323,56 @@ confirmation to get a first baseline result before iterating further, not new gu
 
 ---
 
-## Currently running (tmux)
+## Currently running / done (tmux)
 
-| Session | Job | Graph node |
-|---|---|---|
-| `episode_profile_day` | Full 24h memory profile at 70ms (BTC, 2025-12-15) — proper multi-hour test of the per-hour-file memory fix | [A] |
-| `encoder_retrain_highfreq` | Retraining the encoder on the completed 1s-resolution corpus, GPU | [B] |
+| Session | Job | Graph node | Status |
+|---|---|---|---|
+| `episode_profile_day` | Full 24h memory profile at 70ms (BTC, 2025-12-15) | [A] | **Done, succeeded** — see below |
+| `encoder_retrain_highfreq` | Retraining the encoder on the 1s corpus, GPU | [B] | **Running** (relaunch #3, 14:01 2026-08-29) |
 
-Both launched 10:23:56 2026-08-29 (relaunch #3 for each — see incident log below).
+**[A] result: the per-hour-file memory fix is confirmed working.** Full 24-hour run, BTC,
+70ms, all candidates: 24.5 min wall clock, exit 0, **peak RSS 19.1GB** (bounded, not the
+old ~394GB/day extrapolation), 77.76M rows across 24 hour-files. Ready to launch the full
+57-pair (19 clean days × 3 coins) build.
 
-**Infrastructure incident, root-caused and fixed**: both jobs' first two launch attempts died
-silently — not from OOM (no kernel OOM events found for the relevant time windows via
-`journalctl -k`/`dmesg`) but because the entire tmux **server** was killed (`no server running`),
-not just the individual sessions. Root cause: `loginctl show-user aaran` showed `Linger=no` —
-without lingering enabled, systemd kills everything tied to a user's login session, including
-detached tmux servers, whenever that user's last active session ends (a network blip, terminal
-reconnect, or this harness's own shell cycling are all sufficient triggers). Fixed permanently via
-`loginctl enable-linger aaran` (no root needed, self-service), confirmed `Linger=yes` afterward.
-This should fix reliability for all future long-running detached jobs, not just these two.
+**[B] partial result before the infrastructure incident (see below) cut it off at epoch 23/30**:
+genuinely exciting — **best balanced accuracy ≈66.3–66.4%** (epochs 12-22 all NaN-free, real
+numbers), against the old 30-second-resolution encoder's 43.6%. A ~23-point jump, strongly
+supporting the professor's frequency critique. Not final (run was cut off, being relaunched from
+scratch since there's no checkpoint-resume path), but a strong early signal for Report 03 §2.
 
-**Separately, two real bugs were found and fixed before this relaunch** (not infrastructure,
-actual code issues):
-1. The `--profile-one-hour` test used to "verify" the per-hour-file memory fix couldn't actually
-   test it — a single-hour test structurally cannot exercise a multi-hour accumulation bug. Peak
-   RSS came back unchanged (16.4GB) because the test never touched the code path it was meant to
-   check. Replaced with the current `--profile-one-day` (full 24h) run, which can actually
-   confirm whether memory stays bounded across many hours.
+**Infrastructure incident — root cause found on the SECOND recurrence, not the first.**
+Both jobs died silently twice before landing correctly:
+- **First diagnosis (incomplete)**: `loginctl show-user aaran` showed `Linger=no`. Enabling it
+  (`loginctl enable-linger aaran`) seemed right but wasn't the full story — both jobs died again
+  a third time (~3.5h later) despite `Linger=yes` holding throughout.
+- **Actual root cause**: this harness's own shell lives in a specific login-session cgroup
+  (`session-<N>.scope` under `/user.slice/user-1008.slice/`), not under the persistent
+  `user@1008.service`. Sessions were observed cycling (two different session IDs seen within
+  hours, both later gone). `KillUserProcesses` tears down everything in a session's own scope
+  when that specific session ends — regardless of linger, which only stops the user *manager*
+  (`user@1008.service`) from being torn down when *all* sessions end. Any tmux server started
+  as a plain child of the current session dies when that session cycles, linger or not.
+- **Actual fix, verified**: launch the tmux server via `systemd-run --user --scope --unit=<name>
+  tmux new-session -d -s <name> '<command>'` instead of a bare `tmux new -d -s <name> '<command>'`.
+  Confirmed via `/proc/<tmux-server-pid>/cgroup`: this places the server under
+  `user@1008.service/app.slice/<unit>.scope` (persistent) rather than the session scope
+  (ephemeral). This is now the standard launch pattern for any long-running detached job in this
+  project going forward, not just these two.
+
+**Two separate real code bugs were also found and fixed along the way** (not infrastructure):
+1. The `--profile-one-hour` test used to first "verify" the per-hour-file memory fix couldn't
+   actually test it — a single-hour test structurally cannot exercise a multi-hour accumulation
+   bug. Peak RSS came back unchanged (16.4GB) because the test never touched the code path it was
+   meant to check. Replaced with `--profile-one-day` (full 24h), which could actually confirm it
+   (see [A]'s result above).
 2. The encoder's `load_day_coin` dropped only the first tick (correct at the old 30s resolution,
    where the book always fully populates in one tick). At 1s resolution, ETH and SOL sometimes
    need two ticks -- the surviving NaN in row 1 silently poisoned `size_scaler_stats`'s mean/std
    to NaN, and the first relaunch attempt ran ~20 minutes on the GPU with `train_loss=nan` before
    being caught. Fixed by trimming to the actual first fully-populated row instead of a fixed
    count, plus made `size_scaler_stats` NaN-robust (`nanmean`/`nanstd`) as a backstop. Verified
-   against real data (zero NaNs, correct scaler values for all 3 coins) before this relaunch.
+   against real data (zero NaNs, correct scaler values for all 3 coins) before relaunching.
 
 **Finished**: `lob_highfreq_full` (48/48 files, all present), `as_benchmark_1pct` (finite +
 infinite chain), `as_quotes_fig` — all three folded into Report 02 §8 already. Report 02's
@@ -365,13 +382,21 @@ no fix needed there.
 
 ---
 
+## Immediately actionable right now
+
+- **[C]** Launch the full episode build (19 clean days × 3 coins, hourly episodes, 70ms ticks) —
+  fully unblocked now that [A] confirmed the memory fix works. Only remaining prerequisite: [B]
+  (encoder retrain) finishing, since it doesn't block [C] but shares the machine's memory/GPU
+  headroom — check load before launching if [B] is still running.
+- Everything else (D onward) is still blocked on B or C/E finishing.
+
 ## Downstream todo list (matches the dependency graph above)
 
 | Node | Item | Status |
 |---|---|---|
-| A | Verify episode-construction rewrite | **Running** |
-| B | Retrain encoder on 1s corpus | **Running** |
-| C | Launch full episode build (19 clean days × 3 coins, hourly, 70ms) | Blocked on A |
+| A | Verify episode-construction rewrite | **Done** — 19.1GB peak RSS confirmed, fix works |
+| B | Retrain encoder on 1s corpus | **Running** (relaunch #3, correct persistent scope) — partial result already ~66.3-66.4% bal. acc. vs. old 43.6% |
+| C | Launch full episode build (19 clean days × 3 coins, hourly, 70ms) | **Actionable now** — A is done, unblocked |
 | D | Write Report 03 §2 (encoder results vs. 30s baseline + Attn-LOB) | Blocked on B |
 | E | Implement 72-train/24-test rolling walk-forward split | Blocked on C |
 | F | Rewrite Report 02 §2/§3/§6.2 (Episode Definition, Rolling Window, Split) | Blocked on E |
