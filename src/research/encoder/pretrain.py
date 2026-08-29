@@ -51,6 +51,7 @@ DEVICE = torch.device(CONFIG['experiment']['device'] if torch.cuda.is_available(
 N_LEVELS = 10
 WINDOW = ENC_CFG['window_ticks']
 HORIZON = ENC_CFG['horizon_ticks']
+TICK_MS = ENC_CFG['lob_snapshot_tick_ms']
 
 
 def log(msg):
@@ -58,9 +59,18 @@ def log(msg):
 
 
 def load_day_coin(date: str, coin: str) -> pd.DataFrame:
-    df = pd.read_parquet(SNAP_DIR / f'{date}_{coin}.parquet')
-    df = df.iloc[1:].reset_index(drop=True)  # drop the near-empty first tick (book not yet
-                                              # built up 30s after the day boundary)
+    df = pd.read_parquet(SNAP_DIR / f'{date}_{coin}_{TICK_MS}ms.parquet')
+    # Drop every leading tick before the book has fully populated to N_LEVELS depth on both
+    # sides, not just a fixed first row: at the original 30s resolution one tick was always
+    # enough, but at 1s resolution BTC's book fills within one tick while ETH/SOL sometimes take
+    # two (measured directly: ETH/SOL had a NaN size cell surviving in row 1 on several of the
+    # encoder's reference days, which silently poisoned size_scaler_stats's mean/std to NaN for
+    # the whole training run -- caught via train_loss coming back nan from epoch 1). Trimming by
+    # the actual first fully-populated row, instead of assuming a fixed row count, is robust to
+    # this per-coin, per-day variation in how fast the book fills up.
+    sz_cols = [c for c in df.columns if '_sz_' in c]
+    first_full = df[sz_cols].notna().all(axis=1).idxmax()
+    df = df.iloc[first_full:].reset_index(drop=True)
     return df
 
 
@@ -85,10 +95,13 @@ def raw_arrays(df: pd.DataFrame):
 
 
 def size_scaler_stats(all_train_features: list):
-    """z-score stats for the two size channels (indices 1, 3), fit on train days only."""
+    """z-score stats for the two size channels (indices 1, 3), fit on train days only. Uses
+    nanmean/nanstd defensively -- a single NaN cell anywhere would otherwise silently poison the
+    whole statistic to NaN (a single row of an incompletely-populated order book did exactly this
+    for ETH/SOL before load_day_coin's leading-row trim was fixed to handle it directly)."""
     cat = np.concatenate(all_train_features, axis=0)  # (sum_T, 4, L)
-    mean = cat[:, [1, 3], :].mean()
-    std = cat[:, [1, 3], :].std()
+    mean = np.nanmean(cat[:, [1, 3], :])
+    std = np.nanstd(cat[:, [1, 3], :])
     return mean, std
 
 

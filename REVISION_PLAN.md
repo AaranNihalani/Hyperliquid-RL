@@ -4,6 +4,47 @@ Tracks every item from the professor's feedback and follow-up call (verbatim/par
 below), the action required for each, and current status. Updated live as work progresses —
 this is the single source of truth for "did we miss anything from the professor."
 
+## Dependency graph: current state → all reports finished
+
+Two independent tracks start now in parallel (encoder pipeline vs. RL-episode pipeline), merging
+before RL agent training can begin. Yellow = start here now. Green = done when everything above
+it is done.
+
+```mermaid
+graph TD
+    subgraph Track1["Track 1: Encoder — independent, ready now"]
+        B["[B] Retrain encoder on 1s corpus"] --> D["[D] Write Report 03 §2<br/>(encoder results vs. 30s baseline + Attn-LOB)"]
+    end
+
+    subgraph Track2["Track 2: RL episodes — independent, ready now"]
+        A["[A] Verify episode-construction rewrite<br/>(70ms / 1hr profile)"] --> C["[C] Launch full episode build<br/>(19 clean days × 3 coins, hourly, 70ms)"]
+        C --> E["[E] Implement 72-train / 24-test<br/>rolling walk-forward split"]
+        E --> F["[F] Rewrite Report 02 §2/§3/§6.2<br/>(Episode Definition, Rolling Window, Split)"]
+        E --> G["[G] Time-of-day cyclical feature<br/>+ ablation design"]
+    end
+
+    G --> H["[H] RL training — primary<br/>(CQL + encoder embeddings)"]
+    D --> H
+    G --> I["[I] RL training — secondary<br/>(handcrafted-feature benchmark)"]
+
+    H --> J["[J] Rolling walk-forward evaluation<br/>(primary vs. secondary vs. AS benchmark)"]
+    I --> J
+
+    J --> K["[K] Volatility-regime behaviour section"]
+    K --> L["[L] Synthesis<br/>(ties back to Report 00/01 findings)"]
+    L --> M["[M] Limitations (Report 03)"]
+    M --> N["[N] Assemble + compile Report 03 in full"]
+    F --> N
+    N --> O["[O] ALL REPORTS FINISHED<br/>(00 done, 01 done, 02 done, 03 done)"]
+
+    style A fill:#fff3b0,stroke:#333,stroke-width:2px
+    style B fill:#fff3b0,stroke:#333,stroke-width:2px
+    style O fill:#b7e4c7,stroke:#333,stroke-width:2px
+```
+
+Reports 00 and 01 are already done and are not on this graph — re-verified with a fresh
+stale-reference sweep, no open items against either.
+
 ## Status summary — written feedback
 
 | # | Item | Status |
@@ -16,7 +57,7 @@ this is the single source of truth for "did we miss anything from the professor.
 | 4c | Infinite-horizon AS variant (T → ∞) | **Done** — implemented, backtested, written into Report 02 §8.5 with table + figure, recompiled and visually verified |
 | 4d | κ/A fit R² for SOL and ETH | **Done** |
 | 5 | Adverse selection scope (flow toxicity out of scope) | **Done** |
-| 6 | Report 03 encoder input frequency (high-freq LOB, not 30s) | **Running** — full corpus rebuild in progress (`lob_highfreq_full` tmux) |
+| 6 | Report 03 encoder input frequency (high-freq LOB, not 30s) | **Running** — LOB corpus rebuild done (48/48), encoder retraining on it now (`encoder_retrain_highfreq` tmux) |
 
 ## Status summary — follow-up call notes (see full section below)
 
@@ -194,14 +235,39 @@ producing the wrong artifact. Rewrote the script:
   `episode_id` values from 63 active candidates over 24 hours — exactly 63 × 24, confirming one
   episode per candidate per active hour.
 
-**⚠ Flagging before the full rebuild, not launching it yet**: scaling that count up (93 day-coin
-pairs × ~55 avg candidates × 24 hours) projects to roughly **120,000 episodes total** — about 8×
-the professor's "~15,000" figure, not a rounding-level mismatch. Rather than guess which
-narrower universe he had in mind (fewer candidates? a per-coin rather than per-candidate episode?
-restricted to a shorter date range?), this needs a decision before spending the compute on the
-full rebuild: run the full 93-pair build as designed (per-candidate hourly episodes) and reconcile
-the count with him afterward, or narrow the definition now to target ~15,000 directly. Not yet
-launched pending that call.
+**Units mismatch resolved (not an 8x error)**: the ~120,000 figure was the WHOLE corpus's total
+episode count; the professor's "~15,000" describes one ROLLING TRAINING WINDOW's episode count
+("48 hours × 100 candidates × 3 coins ≈ 15,000" — confirmed directly). Once the rolling 72/24
+split (item E) slices the full corpus into windows, each window naturally lands near that ~15K
+scale. No design conflict.
+
+**Day-universe bug found and fixed**: `episode_construction_full.py` was building on all 31 raw
+calendar days (93 pairs), including weekends and the 3 festival days Report 01 explicitly
+excludes elsewhere for data-quality reasons. Fixed to use Report 01's actual 19-day clean weekday
+list (57 pairs) — also gives the rolling scheme proper day-of-week coverage for the
+intraweek-seasonality goal.
+
+**Tick resolution gap found and fixed**: the hourly redesign above only changed the episode
+*boundary* (1 hour vs. 1 day) but left the internal sampling at the old 30s `tick_freq_s`.
+Per direct confirmation ("RL should be 70ms, it is replicating traders who are high frequency"),
+`process_day_coin` now takes a configurable `--tick-ms` and defaults to nothing (must be passed).
+
+**Memory blowup found and fixed**: a `--profile-one-hour --tick-ms 70` test (BTC, one hour, 63
+candidates) measured **16.4GB peak RSS** and 30MB on disk. Disk is a non-issue (full 57-pair
+corpus ≈ 41GB against 11TB free). Memory is not: the original day-level design held every
+candidate's full-day array in memory before writing once at the end, which would extrapolate to
+~394GB for a single (date, coin) pair at 70ms — far over this machine's 251GB RAM, regardless of
+worker count. Fixed by rewriting `process_day_coin` to write each hour's data to its own parquet
+file (via `pyarrow.parquet.ParquetWriter`) as soon as one candidate's hour-slice is ready, instead
+of accumulating the whole day across all candidates first. `episodes_full.parquet`'s final
+concat/save was removed for the same reason — downstream training code reads the many small
+per-(date, coin, hour) files directly instead.
+
+**Status: verification running now** (`episode_profile_check` tmux, launched 07:11 2026-08-29) —
+re-running the same 70ms/1hr profile against the rewritten code to confirm correctness and check
+the real peak-memory number (expected near the ~16GB/hour figure, not the old ~394GB/day
+extrapolation). Once confirmed, launch the full 57-pair build (19 clean days × 3 coins, hourly
+episodes, 70ms ticks).
 
 ### C2. Disk/memory feasibility of high-frequency episode storage
 
@@ -209,13 +275,14 @@ launched pending that call.
 > - memory, try 70ms or 1s - investigate... only if data is too large to handle in memory or on
 > disk"
 
-**Reading**: a contingency, not an immediate instruction — if a future push to true block-time
-(70ms) resolution for episodes (as opposed to just the encoder's LOB snapshots, item 6) makes
-persisted storage impractical, build episodes on-the-fly directly into the RL replay buffer
-without writing them to disk first. **Status: not needed yet** — current 1s-resolution LOB
-snapshots and day/hour-level episode tables have measured, manageable disk and memory footprints
-(single-digit GB per day-coin). Revisit only if a genuine 70ms episode build is attempted and
-actually hits a disk/memory wall — per the professor's own conditional ("only if").
+**Reading**: a contingency — if a push to true block-time (70ms) resolution for episodes makes
+persisted storage impractical, build episodes on-the-fly directly into the replay buffer instead
+of writing them to disk first. **Status: contingency triggered, resolved differently than
+predicted.** A `--profile-one-hour --tick-ms 70` test found the wall was memory, not disk (disk
+was a non-issue at 30MB/hour ≈ 41GB for the whole corpus). Rather than go all the way to
+non-persistent replay-buffer construction, a lighter fix sufficed: write per-hour files
+incrementally instead of holding a full day in memory (see item C1's status). Persisted files are
+kept; the "only if too large" condition was met for the old architecture, not for storage itself.
 
 ### C3. Storage format (parquet/zarr)
 
@@ -258,42 +325,62 @@ confirmation to get a first baseline result before iterating further, not new gu
 
 ## Currently running (tmux)
 
-| Session | Job | Feeds into |
+| Session | Job | Graph node |
 |---|---|---|
-| `lob_highfreq_full` | Full 16-day × 3-coin LOB rebuild at 1s resolution, 4 parallel workers | Item 6, encoder retrain |
-| `episode_construction_full` | **Paused** — awaiting the ~15,000 vs ~120,000 episode-count reconciliation above before relaunching | Item C1, all RL training work |
+| `episode_profile_day` | Full 24h memory profile at 70ms (BTC, 2025-12-15) — proper multi-hour test of the per-hour-file memory fix | [A] |
+| `encoder_retrain_highfreq` | Retraining the encoder on the completed 1s-resolution corpus, GPU | [B] |
 
-`as_benchmark_1pct` (finite + infinite chain) and `as_quotes_fig` have both **finished**, and
-their results are now written into Report 02 §8 (items 4b/4c), recompiled and visually verified.
+Both launched 10:23:56 2026-08-29 (relaunch #3 for each — see incident log below).
 
-**Also caught during this verification pass, not yet fixed (out of scope for items 1-2)**:
-Report 02's Limitations section (§9) has two bullets that read as stale — "CNN/attention encoder
-pretraining is not yet run" and "Full-scale dataset construction is unrun" — both apparently
-predating the encoder pretraining and dataset-construction work done earlier in this revision
-cycle. Needs a check against the actual current state and a rewrite once the episode-construction
-question above is resolved.
+**Infrastructure incident, root-caused and fixed**: both jobs' first two launch attempts died
+silently — not from OOM (no kernel OOM events found for the relevant time windows via
+`journalctl -k`/`dmesg`) but because the entire tmux **server** was killed (`no server running`),
+not just the individual sessions. Root cause: `loginctl show-user aaran` showed `Linger=no` —
+without lingering enabled, systemd kills everything tied to a user's login session, including
+detached tmux servers, whenever that user's last active session ends (a network blip, terminal
+reconnect, or this harness's own shell cycling are all sufficient triggers). Fixed permanently via
+`loginctl enable-linger aaran` (no root needed, self-service), confirmed `Linger=yes` afterward.
+This should fix reliability for all future long-running detached jobs, not just these two.
+
+**Separately, two real bugs were found and fixed before this relaunch** (not infrastructure,
+actual code issues):
+1. The `--profile-one-hour` test used to "verify" the per-hour-file memory fix couldn't actually
+   test it — a single-hour test structurally cannot exercise a multi-hour accumulation bug. Peak
+   RSS came back unchanged (16.4GB) because the test never touched the code path it was meant to
+   check. Replaced with the current `--profile-one-day` (full 24h) run, which can actually
+   confirm whether memory stays bounded across many hours.
+2. The encoder's `load_day_coin` dropped only the first tick (correct at the old 30s resolution,
+   where the book always fully populates in one tick). At 1s resolution, ETH and SOL sometimes
+   need two ticks -- the surviving NaN in row 1 silently poisoned `size_scaler_stats`'s mean/std
+   to NaN, and the first relaunch attempt ran ~20 minutes on the GPU with `train_loss=nan` before
+   being caught. Fixed by trimming to the actual first fully-populated row instead of a fixed
+   count, plus made `size_scaler_stats` NaN-robust (`nanmean`/`nanstd`) as a backstop. Verified
+   against real data (zero NaNs, correct scaler values for all 3 coins) before this relaunch.
+
+**Finished**: `lob_highfreq_full` (48/48 files, all present), `as_benchmark_1pct` (finite +
+infinite chain), `as_quotes_fig` — all three folded into Report 02 §8 already. Report 02's
+Limitations bullet on encoder pretraining was fixed (was stale, is now accurate); the
+dataset-construction bullet was checked and is still accurate as originally written, not stale —
+no fix needed there.
 
 ---
 
-## Downstream Report 03 todo list
+## Downstream todo list (matches the dependency graph above)
 
-1. ~~Fold 4b/4c into Report 02 §8, recompile~~ — **done**.
-1b. Fix the two stale Limitations bullets found during that pass (encoder pretraining, dataset
-   construction) — not yet done.
-2. Resolve the ~15,000 vs ~120,000 episode-count question, then relaunch
-   `episode_construction_full.py` at hourly granularity (item C1), then implement the
-   72-train/24-test rolling walk-forward split as a new step.
-3. Add cyclical time-of-day feature + ablation (item C6) to the state design once training starts.
-4. **RL Agent Training**
-   - 4.1 Primary agent (AMM-ORL design): CQL (item C7), full state/action/reward, encoder
-     embeddings from the high-frequency-retrained encoder (item 6) once available.
-   - 4.2 Secondary agent (handcrafted-feature benchmark): same algorithm/reward, handcrafted
-     state (spread, order-book imbalance, recent mid-price move, volatility), per Spooner et al.
-     (AAMAS 2018). Isolates whether the learned encoder helps.
-5. **Rolling walk-forward evaluation** — primary vs. secondary vs. AS benchmark (finite +
-   infinite), across all rolling test folds, not just one fixed test week.
-6. **Volatility-Regime Behaviour** — now directly testable across regimes given the rolling
-   split's much broader day coverage (supersedes the old single-fixed-test-week limitation).
-7. **Synthesis** — connects back to Report 00 (does the trained policy resemble real identified
-   market makers' behaviour) and Report 01 (does it exploit the regimes characterized there).
-8. **Limitations** — carried-forward and new limitations, same pattern as Reports 00-02.
+| Node | Item | Status |
+|---|---|---|
+| A | Verify episode-construction rewrite | **Running** |
+| B | Retrain encoder on 1s corpus | **Running** |
+| C | Launch full episode build (19 clean days × 3 coins, hourly, 70ms) | Blocked on A |
+| D | Write Report 03 §2 (encoder results vs. 30s baseline + Attn-LOB) | Blocked on B |
+| E | Implement 72-train/24-test rolling walk-forward split | Blocked on C |
+| F | Rewrite Report 02 §2/§3/§6.2 (Episode Definition, Rolling Window, Split) | Blocked on E |
+| G | Time-of-day cyclical feature + ablation design (item C6) | Blocked on E |
+| H | RL training — primary (CQL + encoder, item C7) | Blocked on D, G |
+| I | RL training — secondary (handcrafted-feature benchmark) | Blocked on G |
+| J | Rolling walk-forward evaluation vs. AS benchmark (finite + infinite) | Blocked on H, I |
+| K | Volatility-regime behaviour section | Blocked on J |
+| L | Synthesis (ties back to Report 00/01 findings) | Blocked on K |
+| M | Limitations (Report 03) | Blocked on L |
+| N | Assemble + compile Report 03 in full | Blocked on M, F |
+| O | All reports finished | Blocked on N |

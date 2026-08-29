@@ -71,7 +71,7 @@ encoder:
   # CNN/self-attention order-book encoder, pretrained separately from the RL agent (Report 02
   # Section 4; Report 03 Section 2). Self-supervised task: predict short-horizon mid-price
   # movement direction from the current LOB window, no manual labels needed.
-  lob_snapshots_dir: data/processed/lob_snapshots
+  lob_snapshots_dir: data/processed/lob_snapshots_highfreq
   # training set extended with the 11 weekend/festival days outside the RL-relevant 19-day
   # universe (Report 03 Section 2): these were never allocated to RL-train/test, so using them
   # here doesn't touch that leakage boundary, and their real LOB data was otherwise sitting
@@ -93,14 +93,28 @@ encoder:
                                    # them from an expanded training set would silently change
                                    # what "flat" means for the validation set too, confounding a
                                    # data-volume comparison with a label-definition change
-  window_ticks: 28                 # ~14 min at the 30s tick_freq_s above, matching the upper end
-                                   # of Report 01's measured order-flow persistence horizon
-                                   # (10.4 min BTC, 13.6 min ETH, 14.2 min SOL): a single shared
-                                   # window across coins, sized to the longest so no coin loses
-                                   # information a shorter shared window would cut off; attention
-                                   # can learn to downweight less-relevant older ticks, but can't
-                                   # recover signal from a window that was too short to begin with
-  horizon_ticks: 5                 # ~2.5 min forward, the label horizon for mid-price movement
+  lob_snapshot_tick_ms: 1000        # matches lob_reconstruction_highfreq.py's output naming
+                                   # ({date}_{coin}_{tick_ms}ms.parquet); professor feedback:
+                                   # book_diffs supports arbitrary-precision reconstruction and
+                                   # block time is the natural resolution, so this replaces the
+                                   # original 30s snapshots (lob_snapshots_dir above) entirely
+  window_ticks: 28                 # 28 seconds at 1s resolution. Originally sized to Report 01's
+                                   # order-flow persistence horizon (10-14 min), but that is an
+                                   # aggregate order-flow autocorrelation statistic, not the right
+                                   # reference for a tick-level microstructure prediction task.
+                                   # Re-derived empirically instead (window_calibration.py):
+                                   # mid-price log-return ACF at 1s resolution shows a strong
+                                   # negative lag-1 autocorrelation (~-0.47, bid-ask bounce) on
+                                   # all 3 coins, decaying to insignificance by 3s (BTC/SOL) to 8s
+                                   # (ETH). 28s is generous relative to pure price-return memory,
+                                   # but reasonable given the encoder sees the full order-book
+                                   # state (10 levels bid/ask price+size), not just past prices --
+                                   # depth/imbalance can plausibly carry longer memory than price
+                                   # returns alone. Kept at 28 rather than shrunk further.
+  horizon_ticks: 5                 # 5 seconds forward. Sits right at the edge of where the same
+                                   # ACF check shows genuine short-term return predictability
+                                   # still exists (3-8s), so this is a well-justified horizon, not
+                                   # a leftover from the old 30s-tick design.
   d_model: 64
   n_heads: 4
   n_attn_layers: 2
