@@ -79,6 +79,8 @@ def fit_signal_probe(encoder, coin, device='cpu'):
     size_mean, size_std = get_size_scaler(coin)
     train_days = ENC_CFG['pretrain_days']
 
+    batch_size = 512  # a full day's ~86,400 windows in one forward pass OOM'd on a shared GPU
+                      # already under load from other users -- batch like per_second_embeddings does
     all_emb, all_y = [], []
     for date in train_days:
         df = load_day_coin(date, coin)
@@ -89,10 +91,14 @@ def fit_signal_probe(encoder, coin, device='cpu'):
             continue
         last_tick = np.arange(WINDOW - 1, WINDOW - 1 + n_windows)
         fwd_ret = (mid[last_tick + HORIZON] - mid[last_tick]) / mid[last_tick]
+        day_emb = np.empty((n_windows, encoder.d_model), dtype=np.float32)
         with torch.no_grad():
-            batch = np.stack([features[i:i + WINDOW] for i in range(n_windows)])
-            emb = encoder(torch.as_tensor(batch, dtype=torch.float32, device=device)).cpu().numpy()
-        all_emb.append(emb)
+            for start in range(0, n_windows, batch_size):
+                end = min(start + batch_size, n_windows)
+                batch = np.stack([features[i:i + WINDOW] for i in range(start, end)])
+                batch_t = torch.as_tensor(batch, dtype=torch.float32, device=device)
+                day_emb[start:end] = encoder(batch_t).cpu().numpy()
+        all_emb.append(day_emb)
         all_y.append(fwd_ret)
     embeddings = np.concatenate(all_emb, axis=0)
     fwd_ret = np.concatenate(all_y, axis=0)
@@ -146,7 +152,11 @@ def run_backtest_with_signal(date, coin, A, K, ETA, lot_size, signal_series, kap
 
 
 if __name__ == '__main__':
-    device = 'cuda' if torch.cuda.is_available() else 'cpu'
+    # This GPU is shared with other users' jobs (an earlier run OOM'd against ~21GB already in
+    # use elsewhere); this workload is a 106K-parameter encoder doing inference, not training, so
+    # CPU is fast enough (confirmed: ~11s per day-coin in encoder_bridge.py's own benchmark) and
+    # doesn't contend with anyone else's GPU memory on a shared box.
+    device = 'cpu'
     encoder = load_encoder(CHECKPOINT, device=device)
     log(f"encoder loaded on {device}")
 

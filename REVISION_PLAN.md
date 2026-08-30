@@ -338,9 +338,9 @@ confirmation to get a first baseline result before iterating further, not new gu
 | `encoder_retrain_highfreq` | Retraining the encoder on the 1s corpus, GPU | [B] | ✅ **Done** |
 | `lob_p_days` | 1s LOB build, 6 days for `[P]`'s evaluation (2025-12-17/18/19/22/23/26) | [P] | ✅ **Done** (18/18 pairs, finished ~13:20) |
 | `episode_build_full_v2` | Rebuild adding `recent_intensity` feature | [C] | 🔴 **Crashed** — real bug, see below. Superseded by v3 |
-| `episode_build_full_v3` | Same rebuild, with the crash fixed | [C] | 🟡 **Running** (started 13:16:37) |
-| `lob_remaining_days` | 1s LOB build, 8 gap-closing days for `[H]` (2025-12-08/09/10/11/12/15/16/29) | [H] | 🟡 **Running** (14/24 pairs as of 13:30) |
-| (bare background, not tmux) | `as_vs_real_mm_spread.py` / `as_quotes_vs_market.py` regen — fixing the `vs.\ ` title bug found in the audit | Figs. 14/15 | 🟡 **Running** (2 of 3 coins done as of 13:33) |
+| `episode_build_full_v3` | Same rebuild, with the crash fixed | [C] | ✅ **Done** (15:21:44, 3,678,172,280 rows / 1,368 files — identical to v1/v2's numbers) |
+| `lob_remaining_days` | 1s LOB build, 8 gap-closing days for `[H]` (2025-12-08/09/10/11/12/15/16/29) | [H] | ✅ **Done** (24/24 pairs, ~14:26) |
+| (bare background, not tmux) | `as_vs_real_mm_spread.py` / `as_quotes_vs_market.py` regen — fixing the `vs.\ ` title bug found in the audit | Figs. 14/15 | ✅ **Done** (~13:55/13:58, visually confirmed clean in recompiled Report 02) |
 
 **`episode_build_full_v2` crashed with a real bug, not an infrastructure issue.** The new
 `recent_intensity` feature (added earlier this session) does `set_index('minute')` on
@@ -543,7 +543,7 @@ background jobs above.
 | 1 | 00 | Candidates #2/#3 swapped throughout the quote-footprint discussion (quote counts and dual-layer pattern attributed to the wrong address, 3 places) | ✅ |
 | 2 | 02 | 70ms called "measured block time (Report 00)" when Report 00 measured ~83-89ms; self-contradicted 147 lines later. Fixed in report text, `configs/base.yaml` comment, and `episode_construction_full.py` comment | ✅ |
 | 3 | 02/03 | Fabricated "train/validation raw-accuracy gap (≈65% vs ≈51-54%)" attributed to Report 03 — Report 03 never reports that pair of numbers; conflated two different metrics | ✅ (rewritten using genuinely available evidence) |
-| 4 | 02 (figures) | Figs. 14/15 still showed the `vs.\ ` backslash artifact in the compiled PDF — source fixed earlier but images never regenerated | 🟡 regen jobs running |
+| 4 | 02 (figures) | Figs. 14/15 still showed the `vs.\ ` backslash artifact in the compiled PDF — source fixed earlier but images never regenerated | ✅ |
 | 5 | 03 | `encoder_bridge.py`'s `DAYS_WITH_1S_LOB` was a hardcoded set that had gone stale relative to disk (claimed 6 days available, only 1 existed) | ✅ (root-caused: replaced with a live disk check, `has_1s_lob()`) |
 | 6 | 02 | AS benchmark spread formula's σ²(T-t) term claimed "verified against the original paper" — the actual 2008 paper's spread has no such term (it cancels); this project's version is a deliberate practical extension, not a literature-verified identity | ✅ |
 | 7 | 00 | Near-miss median MM score stale at the old top-3% cutoff (0.768); recomputed at the real top-1% cutoff = 0.870 (population median 0.475→0.472) | ✅ |
@@ -556,7 +556,7 @@ background jobs above.
 | 14 | 03 | Cited "Report 02 Section 6.2" for the weekend/festival-day breakdown; that's actually Report 01 Section 5 | ✅ |
 | 15 | 02 | Fold-overlap description undercounted: folds 0 and 1's entire *train* sets also fall inside the encoder's pretraining window, not just their test days | ✅ |
 | 16 | 02 | "Peak ~19.4GB/worker" vs. this file's own logged 19.1GB for the same profiling run | ✅ |
-| 17 | 02 | §7.2 dataset row/file counts sourced from a build that was mid-rebuild at time of writing | 🟡 pending `episode_build_full_v3` |
+| 17 | 02 | §7.2 dataset row/file counts sourced from a build that was mid-rebuild at time of writing | ✅ (rebuild finished with identical numbers, no text change needed) |
 | 18 | 01 | Gamma-ceiling refit and gamma-vs-volatility Spearman numbers had no generating script anywhere in the repo | ✅ (restored `order_flow_gamma_ceiling_refit.py` and `order_flow_gamma_drivers.py`, both verified to reproduce the reported numbers; one BTC correlation corrected −0.462/−0.489 → −0.467/−0.494) |
 | 19 | 00 | Timestamp-granularity numbers (§2.4) had no generating script (`mm_timestamp_diagnosis.py` referenced but missing) | ✅ (restored, reproduces every number in the report exactly) |
 | 20 | 00 | Maker/taker join resolution rate (93.2%/6.8%) only traceable to a single-day pilot, not the full-month pipeline | ✅ (text now says so honestly rather than implying full-pipeline provenance) |
@@ -588,13 +588,26 @@ in config; fixed both the code and the text to agree.
 
 - **Full 4-report audit completed 2026-08-30** (user-requested, "incredibly thorough," 5 parallel
   agents each independently fact-checking one report or cross-report/repo-wide consistency
-  against real data, code, config, and cited papers). 27 findings, ranked by severity; 24 fixed
-  and recompiled (see the dedicated audit section below for the full list). 2 remain, both
-  blocked purely on the background jobs above finishing, not on any further decision:
-  - Figures 14/15 need their regeneration jobs (above) to land.
-  - Report 02 §7.2's dataset row/file count (3,678,172,280 rows / 1,368 files) needs reconfirming
-    against `episode_build_full_v3`'s actual output once it finishes — very unlikely to change
-    (adding one feature column shouldn't change row/file counts) but not yet rubber-stamped.
+  against real data, code, config, and cited papers). 27 findings, ranked by severity; **all 26
+  substantive findings are now fixed and recompiled** (item 27 was informational, no fix needed —
+  see the dedicated audit section below for the full list). The last 2 were blocked on background
+  jobs, both now finished and closed out:
+  - ✅ Figures 14/15 regenerated (2026-08-30 ~13:55-13:58) and recompiled into Report 02 —
+    visually confirmed clean `vs.` in both, no backslash artifact.
+  - ✅ Report 02 §7.2's dataset row/file count reconfirmed: `episode_build_full_v3` finished
+    (2026-08-30 15:21:44) with **3,678,172,280 rows / 1,368 files** — identical to what the report
+    already stated, so no text change was needed. `episode_build_full_v2`'s crash (duplicate-
+    minute bug, see above) did not corrupt or lose any of v1's numbers; v3 is a clean superset.
+  - **All 26 substantive audit findings are now closed.** All four reports recompile with zero
+    undefined references. `lob_remaining_days` also finished (24/24) — confirmed directly via
+    `has_1s_lob()` that all 19 RL clean-universe days × 3 coins now have 1-second LOB coverage
+    (90/90 checked, 0 missing). `[H]`'s data-coverage blocker is fully resolved; it now only
+    depends on the RL training code itself, which hasn't been built yet.
+  - **Bonus fix found while confirming figure regeneration**: `as_vs_real_mm_spread.py` had no
+    `if __name__ == '__main__':` guard, so `as_quotes_vs_market.py`'s import of its `COIN_PARAMS`
+    constant silently re-ran its entire ~37-minute backtest+figure-save pipeline as an import side
+    effect every time. Fixed by gating the pipeline body behind the guard; verified the import now
+    takes ~4s instead of ~37min and still exposes `COIN_PARAMS` correctly.
 - `[P]`'s actual backtest becomes runnable now that `lob_p_days` has finished.
 - `[H]` becomes fully unblocked on the data-coverage axis the moment `lob_remaining_days`
   finishes (still separately gated on the RL training code itself, which hasn't been built yet).
@@ -605,14 +618,14 @@ in config; fixed both the code and the text to agree.
 |---|---|---|
 | A | Verify episode-construction rewrite | ✅ **Done** — 19.1GB peak RSS confirmed |
 | B | Retrain encoder on 1s corpus | ✅ **Done** — 66.43% balanced accuracy (was 43.6%) |
-| C | Launch full episode build (19 clean days × 3 coins, hourly, 70ms) | 🟡 **Rebuilding** (`episode_build_full_v3`, adding `recent_intensity`; v2 crashed on a real duplicate-minute bug, now fixed) |
+| C | Launch full episode build (19 clean days × 3 coins, hourly, 70ms) | ✅ **Done** — `episode_build_full_v3`, 3,678,172,280 rows / 1,368 files, `recent_intensity` included (v2 crashed on a real duplicate-minute bug, fixed and rebuilt clean) |
 | D | Write Report 03 §2 (encoder results vs. 30s baseline + Attn-LOB) | ✅ **Done** — rewritten, compiled, visually verified |
 | E | Implement 72-train/24-test rolling walk-forward split | ✅ **Done** — 16 folds, `data/processed/rolling_fold_manifest.parquet` |
 | F | Rewrite Report 02 §2/§3/§6.2 (Episode Definition, Rolling Window, Split) | ✅ **Done** — plus a full 4-report continuity pass. Awaiting your review. |
 | G | Calendar feature: one-hot hour/day-of-week + intensity feature | ✅ **Done** — `src/agents/features.py` verified; the *ablation* half is still blocked on `[H]` existing |
-| R | Resolution bridge (encoder embedding, 1s refresh / 70ms hold) | ✅ **Done, verified** — but see the data-coverage gap above |
-| P | Encoder-as-standalone benchmark | 🟡 **Script done, blocked on `lob_p_days`** |
-| H | RL training — primary (CQL + encoder) | 🔴 **Blocked** — data-coverage decision made (build all 8 gap days), `lob_remaining_days` running; still needs the training code itself once data lands |
+| R | Resolution bridge (encoder embedding, 1s refresh / 70ms hold) | ✅ **Done, verified** — data-coverage gap fully closed, all 19 days × 3 coins confirmed |
+| P | Encoder-as-standalone benchmark | 🟢 **Actionable now** — script done, all data built (`lob_p_days` + `lob_remaining_days` both finished); backtest just hasn't been run yet |
+| H | RL training — primary (CQL + encoder) | 🔴 **Blocked** — data-coverage gap fully closed (all 19 days × 3 coins confirmed via `has_1s_lob()`); only remaining blocker is the training code itself, not yet built |
 | I | RL training — secondary (handcrafted-feature benchmark) | Blocked on G's ablation design (feature itself is ready) |
 | J | Rolling walk-forward evaluation vs. AS benchmark (finite + infinite + encoder-standalone) | Blocked on H, I, P |
 | K | Volatility-regime behaviour section | Blocked on J |
