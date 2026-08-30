@@ -1,0 +1,172 @@
+"""
+Encoder-as-standalone-benchmark (Report 02 §8.6, dependency graph node [P]): does the encoder's
+own directional signal have standalone economic value, independent of wrapping it in a full RL
+policy? Skews the existing finite-horizon AS model's reservation price by a term proportional to
+the encoder's predicted direction, backtested identically to the other AS variants (finite,
+infinite-horizon) on the same test days, reusing the same calibrated A/k/eta -- isolates one
+variable (the added signal term) rather than building a new model from scratch.
+
+Two things had to be resolved to make this possible, neither obvious in advance:
+1. The encoder's pretraining corpus only exists at 1-second resolution for 16 specific days
+   (its own pretrain/val days) plus, once built, the 6 days this script evaluates on -- NOT the
+   whole month. Evaluating on genuinely unseen days (not the encoder's own training days) means
+   a fresh 1-second LOB build was needed first (src/research/lob/lob_reconstruction_highfreq.py
+   --dates, run for 2025-12-17/18/19/22/23/26).
+2. The saved encoder checkpoint is backbone-only (the classification head was discarded after
+   pretraining, by design -- the RL agent only ever needs embeddings, not predictions). Getting
+   an actual directional signal out of the frozen embeddings needs a small linear probe fit on
+   top of them, not the raw 64-dim embedding vector itself.
+
+Unlike the RL episode's own 70ms ticks, this backtest is event-driven (matching every other AS
+variant in this project): the quote is recomputed after every real trade, using whichever 1-second
+embedding/signal was most recently available at that trade's timestamp (a simple as-of lookup,
+not the RL-specific resolution-bridge broadcast in src/agents/encoder_bridge.py, which is a
+different problem for a different, fixed-tick-rate consumer).
+
+Run from repo root once the 6 new LOB days exist.
+"""
+
+import sys
+import time
+import warnings
+warnings.filterwarnings('ignore')
+from pathlib import Path
+
+REPO   = Path(__file__).resolve().parent.parent.parent.parent
+TRADES = REPO / 'data' / 'trades'
+PROC   = REPO / 'data' / 'processed'
+FIG_DIR = REPO / 'figures' / 'order_flow'
+
+sys.path.insert(0, str(REPO))
+
+import numpy as np
+import pandas as pd
+import torch
+import torch.nn as nn
+from sklearn.linear_model import LogisticRegression
+from src.data.read_data import read_trades
+from src.agents.encoder_bridge import load_encoder, get_size_scaler, per_second_embeddings, DAYS_WITH_1S_LOB
+from src.research.encoder.pretrain import ENC_CFG, build_dataset, threshold_labels
+
+# Same fitted A/k and calibrated eta as the finite/infinite AS variants (as_benchmark_results.csv,
+# as_benchmark_infinite_full.py) -- reused unchanged so this isolates the added signal term only.
+COIN_PARAMS = {
+    'BTC': dict(date='2025-12-17', A=42312.70912372557, K=0.1540479806920967, ETA=2.666280e-05, LOT_SIZE=0.01),
+    'ETH': dict(date='2025-12-10', A=1210138.8880018585, K=2.976649268511238, ETA=3.281289e-04, LOT_SIZE=0.1),
+    'SOL': dict(date='2025-12-09', A=13391826.552866379, K=55.330966799868904, ETA=9.761214e-03, LOT_SIZE=2.0),
+}
+# Final-evaluation fold test days (Report 02 Section 6.2, folds 10-15) -- the same days used for
+# the RL agents' own final evaluation, for a consistent, directly comparable evaluation set.
+EVAL_DAYS = {'BTC': '2025-12-17', 'ETH': '2025-12-18', 'SOL': '2025-12-19'}
+CHECKPOINT = REPO / 'experiments/20260829_141510_lob_encoder_pretrain/encoder_best.pt'
+KAPPA_SWEEP = [0.0, 0.5, 1.0, 2.0]  # signal-strength scaling: 0.0 reproduces the finite AS model
+                                    # exactly (sanity check), the rest test whether the signal helps
+
+
+def log(msg):
+    print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
+def fit_signal_probe(encoder, coin, device='cpu'):
+    """Fits a small logistic-regression probe on top of the frozen encoder's own embeddings,
+    using the exact same training days and labels pretraining used (Report 03 Section 2) --
+    the embeddings' own training distribution, not new data. Returns a probe mapping a 64-dim
+    embedding to a signal in [-1, 1] (P(up) - P(down), collapsing "flat" out of the decision)."""
+    from src.research.encoder.pretrain import load_day_coin, raw_arrays, apply_size_scaling, WINDOW, HORIZON
+    size_mean, size_std = get_size_scaler(coin)
+    train_days = ENC_CFG['pretrain_days']
+
+    all_emb, all_y = [], []
+    for date in train_days:
+        df = load_day_coin(date, coin)
+        mid, features = raw_arrays(df)
+        features = apply_size_scaling(features, size_mean, size_std)
+        n_windows = len(mid) - WINDOW - HORIZON + 1
+        if n_windows <= 0:
+            continue
+        last_tick = np.arange(WINDOW - 1, WINDOW - 1 + n_windows)
+        fwd_ret = (mid[last_tick + HORIZON] - mid[last_tick]) / mid[last_tick]
+        with torch.no_grad():
+            batch = np.stack([features[i:i + WINDOW] for i in range(n_windows)])
+            emb = encoder(torch.as_tensor(batch, dtype=torch.float32, device=device)).cpu().numpy()
+        all_emb.append(emb)
+        all_y.append(fwd_ret)
+    embeddings = np.concatenate(all_emb, axis=0)
+    fwd_ret = np.concatenate(all_y, axis=0)
+    labels, alpha = threshold_labels(fwd_ret, fwd_ret, k=0.5)  # same threshold rule as pretraining
+
+    # collapse to a binary up-vs-down probe (drop "flat" rows) for a simple, interpretable signal
+    mask = labels != 1
+    probe = LogisticRegression(max_iter=1000, class_weight='balanced')
+    probe.fit(embeddings[mask], (labels[mask] == 2).astype(int))
+    log(f"  {coin} probe: {mask.sum():,} non-flat training rows, "
+        f"train accuracy {probe.score(embeddings[mask], (labels[mask]==2).astype(int)):.3f}")
+    return probe
+
+
+def run_backtest_with_signal(date, coin, A, K, ETA, lot_size, signal_series, kappa):
+    """Event-driven backtest, identical structure to as_benchmark_pilot.py's run_as_backtest,
+    with the reservation price additionally skewed by kappa * signal at each trade."""
+    next_date = (pd.Timestamp(date) + pd.Timedelta(days=1)).strftime('%Y-%m-%d')
+    frames = [read_trades(str(TRADES), date=date, coins=[coin])]
+    try:
+        frames.append(read_trades(str(TRADES), date=next_date, coins=[coin]))
+    except ValueError:
+        pass
+    df = pd.concat(frames, ignore_index=True)
+    df = df.sort_values('time', kind='mergesort').reset_index(drop=True)
+    day_start = pd.Timestamp(date) + pd.Timedelta(hours=6)
+    day_end = day_start + pd.Timedelta(days=1)
+    df = df[(df['time'] >= day_start) & (df['time'] < day_end)].reset_index(drop=True)
+
+    day_agg = pd.read_parquet(PROC / 'of_trading_days.parquet')
+    day_sigma_rel = day_agg[(day_agg['trading_day'] == pd.Timestamp(date)) & (day_agg['coin'] == coin)]['realized_vol'].iloc[0]
+    ref_price = df['px'].median()
+    day_sigma = day_sigma_rel * ref_price
+
+    q, cash, mid = 0.0, 0.0, df['px'].iloc[0]
+    n_buy = n_sell = 0
+    for row in df.itertuples(index=False):
+        t, px = row.time, row.px
+        time_left_frac = max((day_end - t).total_seconds(), 0) / 86400.0
+        signal = signal_series.asof(t)
+        signal = 0.0 if pd.isna(signal) else signal
+        r = mid - q * ETA * (day_sigma ** 2) * time_left_frac + kappa * signal * day_sigma
+        spread = ETA * (day_sigma ** 2) * time_left_frac + (2 / ETA) * np.log(1 + ETA / K)
+        bid, ask = r - spread / 2, r + spread / 2
+        if px <= bid:
+            q += lot_size; cash -= bid * lot_size; n_buy += 1
+        elif px >= ask:
+            q -= lot_size; cash += ask * lot_size; n_sell += 1
+        mid = px
+    return dict(final_equity=cash + q * mid, n_fills=n_buy + n_sell, final_inventory=q)
+
+
+if __name__ == '__main__':
+    device = 'cuda' if torch.cuda.is_available() else 'cpu'
+    encoder = load_encoder(CHECKPOINT, device=device)
+    log(f"encoder loaded on {device}")
+
+    results = []
+    for coin, date in EVAL_DAYS.items():
+        if date not in DAYS_WITH_1S_LOB:
+            log(f"SKIP {coin} {date}: no 1-second LOB data yet (run lob_reconstruction_highfreq.py "
+                f"--dates for this day first)")
+            continue
+        p = COIN_PARAMS[coin]
+        probe = fit_signal_probe(encoder, coin, device=device)
+        size_mean, size_std = get_size_scaler(coin)
+        embs = per_second_embeddings(encoder, date, coin, size_mean, size_std, device=device)
+        signal_vals = 2 * probe.predict_proba(np.stack(embs.to_numpy()))[:, 1] - 1  # -> [-1, 1]
+        signal_series = pd.Series(signal_vals, index=embs.index).sort_index()
+
+        for kappa in KAPPA_SWEEP:
+            bt = run_backtest_with_signal(date, coin, p['A'], p['K'], p['ETA'], p['LOT_SIZE'],
+                                           signal_series, kappa)
+            results.append(dict(coin=coin, date=date, kappa=kappa, **bt))
+            log(f"  {coin} {date} kappa={kappa}: equity=${bt['final_equity']:.2f}, "
+                f"fills={bt['n_fills']}, final_inv={bt['final_inventory']:.4f}")
+
+    if results:
+        pd.DataFrame(results).to_csv(PROC / 'as_encoder_signal_results.csv', index=False)
+        log(f"Saved as_encoder_signal_results.csv ({len(results)} rows)")

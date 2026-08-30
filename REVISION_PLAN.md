@@ -10,18 +10,23 @@ Green = done. Amber = actionable now. White = blocked, waiting on something abov
 
 ```mermaid
 graph TD
-    A["[A] Verify episode-construction rewrite"] --> C["[C] Full episode build<br/>19 clean days × 3 coins, hourly, 70ms"]
+    A["[A] Verify episode-construction rewrite"] --> C["[C] Full episode build<br/>19 clean days × 3 coins, hourly, 70ms<br/>+ recent_intensity feature"]
     B["[B] Retrain encoder on 1s corpus"] --> D["[D] Write Report 03 §2<br/>encoder results vs. 30s baseline + Attn-LOB"]
+    B --> R["[R] Resolution bridge<br/>encoder embedding refreshed 1/sec, held across 70ms ticks"]
     C --> E["[E] 72-train / 24-test<br/>rolling walk-forward split"]
     E --> F["[F] Rewrite Report 02 §2/§3/§6.2<br/>Episode Definition, Rolling Window, Split"]
-    E --> G["[G] Time-of-day cyclical feature<br/>+ ablation design"]
+    E --> G["[G] Calendar feature: one-hot<br/>hour/day-of-week + intensity feature"]
+    E --> P["[P] Encoder-as-standalone benchmark<br/>encoder signal skews AS reservation price"]
+    B --> P
 
     D --> H["[H] RL training — primary<br/>CQL + encoder embeddings"]
     G --> H
+    R --> H
     G --> I["[I] RL training — secondary<br/>handcrafted-feature benchmark"]
 
-    H --> J["[J] Rolling walk-forward evaluation<br/>primary vs. secondary vs. AS benchmark"]
+    H --> J["[J] Rolling walk-forward evaluation<br/>primary vs. secondary vs. AS vs. encoder-standalone"]
     I --> J
+    P --> J
 
     J --> K["[K] Volatility-regime behaviour section"]
     K --> L["[L] Synthesis<br/>ties back to Report 00/01 findings"]
@@ -33,14 +38,18 @@ graph TD
     classDef done fill:#d9f2e3,stroke:#4c9a6a,stroke-width:1.5px,color:#1a1a1a;
     classDef actionable fill:#fdecc8,stroke:#d9a441,stroke-width:1.5px,color:#1a1a1a;
     classDef todo fill:#f5f5f5,stroke:#b0b0b0,stroke-width:1px,color:#1a1a1a;
+    classDef blocked fill:#f8d7da,stroke:#c0392b,stroke-width:1.5px,color:#1a1a1a;
 
-    class A,B,C,D,E,F done;
-    class G actionable;
-    class H,I,J,K,L,M,N,O todo;
+    class A,B,C,D,E,F,G,R done;
+    class P actionable;
+    class H blocked;
+    class I,J,K,L,M,N,O todo;
 ```
 
 Reports 00 and 01 are already done and are not on this graph — re-verified with a fresh
-stale-reference sweep, no open items against either.
+stale-reference sweep, no open items against either. **`[H]` is marked red/blocked, not just
+"todo"**: see the data-coverage gap below — it isn't just waiting for prerequisites, it has a
+real open problem to resolve first.
 
 ## Status summary — written feedback
 
@@ -423,10 +432,64 @@ fixing those was necessary to keep the report internally defensible, not optiona
   no remaining stale AS-benchmark numbers, encoder-result numbers appear only in Report 03 (not
   duplicated/drifted elsewhere), 169/100 candidate counts consistent across all four reports.
 
+## [R] Resolution bridge — done and verified, but exposed a real data gap
+
+Built `src/agents/encoder_bridge.py`: loads the frozen encoder checkpoint, recomputes the exact
+size-normalization scaler from the fixed `threshold_reference_days` (not saved alongside the
+checkpoint, so must be recomputed identically rather than guessed), computes one embedding per
+second from that second's own 28-tick lookback window, and broadcasts it across the ~14
+intervening 70ms RL ticks. Verified end-to-end on real data (BTC 2025-12-01): confirmed identical
+across all ticks within one second, confirmed it changes at the next second boundary, confirmed a
+clean `FileNotFoundError` (not a silent fallback) when asked for a day with no 1-second LOB data.
+
+**That last check surfaced the real problem.** The 1-second LOB data needed to compute encoder
+embeddings only exists for the encoder's own 16 pretrain/val days, plus (once the LOB build
+running now finishes) the 6 new days built for `[P]`. Checked directly against the 19-day RL
+clean universe: **8 of 19 days have no 1-second LOB data at all — 2025-12-08, 09, 10, 11, 12, 15,
+16, 29 — which is almost exactly the hyperparameter-validation fold territory (folds 5-9's test
+days, plus their train-day boundaries, plus fold 15's boundary day)**. The primary RL agent
+cannot compute encoder embeddings for most of its own hyperparameter-validation folds as things
+currently stand. This needs a decision before `[H]` can actually train on the full fold set:
+- **(a)** Build 1-second LOB data for those 8 remaining days too (closes the gap completely,
+  costs another LOB reconstruction run, roughly proportional to the 6-day build already running
+  for `[P]`).
+- **(b)** Restrict the primary agent's hyperparameter validation to only the folds that do have
+  coverage, accepting fewer validation folds than the full 5-9 range.
+- **(c)** Some fallback embedding for uncovered days (e.g. the nearest available day's average
+  embedding) — the weakest option, would need a strong justification to be defensible.
+
+Not decided yet — flagging here rather than picking one silently, per the standing rule on big
+design decisions.
+
+## [P] Encoder-as-standalone benchmark — script drafted, blocked on the new LOB data
+
+Built `src/research/benchmark/as_encoder_signal.py`: skews the existing finite-horizon AS model's
+reservation price by `kappa * signal * sigma`, where `signal` is a small logistic-regression
+probe's output (`P(up) - P(down)`, collapsing "flat" out) fit on top of the frozen encoder's own
+embeddings -- a second thing that had to be resolved along the way: the saved encoder checkpoint
+is backbone-only (the classification head was discarded after pretraining, by design, since the
+RL agent only ever needs embeddings, not predictions), so `[P]` needed its own small probe rather
+than reusing a saved head that doesn't exist. Reuses the exact same A/k/eta as the finite AS
+variant already in Report 02 §8, sweeps `kappa` over [0, 0.5, 1, 2] (0 reproduces the finite model
+exactly, as a sanity check). Event-driven (recomputes on every real trade, matching every other
+AS variant), not tied to the RL episode's 70ms ticks -- a simple as-of lookup against the most
+recent 1-second embedding, not the `[R]` broadcast logic (a different problem for a fixed-rate
+consumer). Verified the module imports and loads cleanly; cannot run the actual backtest until
+the new LOB days (`lob_p_days` tmux, in progress) finish.
+
+## Hyperparameters — confirmed as-is, no changes
+
+Network size `[64,64,64,64]`, batch size 256, learning rate 3e-4, gamma 0.999, CQL alpha 5.0 all
+stay at their CreditRL-precedent values already in the reports and config. `reward_dampening_eta`
+(0.99, AMM-ORL's own value) and `open_close_weight` (1.0, matching AMM-ORL's own formula exactly)
+added to `configs/base.yaml` -- previously claimed in Report 02's text but not actually present
+in config; fixed both the code and the text to agree.
+
 ## Immediately actionable right now
 
-- **[G]** Time-of-day cyclical feature + ablation design — fully unblocked, [E] is done.
-- [F] is done pending your review (checklist below). [H] onward stays blocked until then.
+- Nothing new is actionable until either running job finishes (`episode_build_full_v2`,
+  `lob_p_days`) or the `[H]` data-coverage decision above is made.
+- `[P]`'s actual backtest becomes runnable the moment `lob_p_days` finishes.
 
 ## Downstream todo list (matches the dependency graph above)
 
@@ -434,14 +497,16 @@ fixing those was necessary to keep the report internally defensible, not optiona
 |---|---|---|
 | A | Verify episode-construction rewrite | ✅ **Done** — 19.1GB peak RSS confirmed |
 | B | Retrain encoder on 1s corpus | ✅ **Done** — 66.43% balanced accuracy (was 43.6%) |
-| C | Launch full episode build (19 clean days × 3 coins, hourly, 70ms) | ✅ **Done** — 3.68B rows, 1,368 files |
-| D | Write Report 03 §2 (encoder results vs. 30s baseline + Attn-LOB) | ✅ **Done** — rewritten, compiled, visually verified. Flags the encoder/RL resolution mismatch (1s vs. 70ms) as an open design question, resolution proposed (refresh embedding once per second) but not yet implemented |
-| E | Implement 72-train/24-test rolling walk-forward split | ✅ **Done** — 16 folds, `data/processed/rolling_fold_manifest.parquet`, ~10,824-11,616 episodes/fold (avg ~11,320), matches professor's ~15,000 estimate's order of magnitude |
-| F | Rewrite Report 02 §2/§3/§6.2 (Episode Definition, Rolling Window, Split) | ✅ **Done** — rewritten, plus a full 4-report continuity pass (see below). Compiled, visually verified. Awaiting your review. |
-| G | Time-of-day cyclical feature + ablation design (item C6) | 🟢 **Actionable now** |
-| H | RL training — primary (CQL + encoder, item C7) | Blocked on D, G |
-| I | RL training — secondary (handcrafted-feature benchmark) | Blocked on G |
-| J | Rolling walk-forward evaluation vs. AS benchmark (finite + infinite) | Blocked on H, I |
+| C | Launch full episode build (19 clean days × 3 coins, hourly, 70ms) | 🟡 **Rebuilding** (`episode_build_full_v2`, adding `recent_intensity`) |
+| D | Write Report 03 §2 (encoder results vs. 30s baseline + Attn-LOB) | ✅ **Done** — rewritten, compiled, visually verified |
+| E | Implement 72-train/24-test rolling walk-forward split | ✅ **Done** — 16 folds, `data/processed/rolling_fold_manifest.parquet` |
+| F | Rewrite Report 02 §2/§3/§6.2 (Episode Definition, Rolling Window, Split) | ✅ **Done** — plus a full 4-report continuity pass. Awaiting your review. |
+| G | Calendar feature: one-hot hour/day-of-week + intensity feature | ✅ **Done** — `src/agents/features.py` verified; the *ablation* half is still blocked on `[H]` existing |
+| R | Resolution bridge (encoder embedding, 1s refresh / 70ms hold) | ✅ **Done, verified** — but see the data-coverage gap above |
+| P | Encoder-as-standalone benchmark | 🟡 **Script done, blocked on `lob_p_days`** |
+| H | RL training — primary (CQL + encoder) | 🔴 **Blocked** — needs the `[H]` data-coverage decision above, not just its listed prerequisites |
+| I | RL training — secondary (handcrafted-feature benchmark) | Blocked on G's ablation design (feature itself is ready) |
+| J | Rolling walk-forward evaluation vs. AS benchmark (finite + infinite + encoder-standalone) | Blocked on H, I, P |
 | K | Volatility-regime behaviour section | Blocked on J |
 | L | Synthesis (ties back to Report 00/01 findings) | Blocked on K |
 | M | Limitations (Report 03) | Blocked on L |

@@ -59,7 +59,8 @@ DATES = ['2025-12-01', '2025-12-02', '2025-12-03', '2025-12-04', '2025-12-05',
          '2025-12-08', '2025-12-09', '2025-12-10', '2025-12-11', '2025-12-12',
          '2025-12-15', '2025-12-16', '2025-12-17', '2025-12-18', '2025-12-19',
          '2025-12-22', '2025-12-23', '2025-12-26', '2025-12-29']
-TICK_S = ENV['tick_freq_s']
+DEFAULT_TICK_MS = ENV['episode_tick_ms']  # dedicated key, not the shared tick_freq_s (see
+                                           # configs/base.yaml's comment on why these are separate)
 
 # Report 01 findings, used directly in feature construction (see report Section 4 for citations)
 VOL_WINDOW_MIN = {'BTC': 10.4, 'ETH': 13.6, 'SOL': 14.2}  # Report 01's ceiling-corrected
@@ -77,6 +78,9 @@ N_WORKERS = 6  # sized from --profile-one-day 2025-12-15: peak RSS 19.37GB/worke
 # load average ~37 at time of sizing) rather than maxing out purely on this box's own free RAM.
 
 CANDIDATES = pd.read_csv(PROC / 'market_maker_candidates.csv')
+# Report 01's own per-minute order-flow intensity series (message/event count, not price-based):
+# reused directly rather than recomputed, since Report 01 already built it from order_statuses.
+INTENSITY = pd.read_parquet(PROC / 'of_minute_intensity.parquet')[['coin', 'minute', 'event_count']]
 
 
 def log(msg):
@@ -97,7 +101,7 @@ def process_day_coin(date, coin, tick_ms=None, hour_range=None):
     day -- caught by comparing a loaded file's actual timestamp span against the window it was
     assumed to cover, not trusted from the day-boundary arithmetic alone."""
     t0 = time.time()
-    tick_ms = tick_ms if tick_ms is not None else TICK_S * 1000
+    tick_ms = tick_ms if tick_ms is not None else DEFAULT_TICK_MS
     freq = f'{tick_ms}ms'
     addrs = set(CANDIDATES.loc[CANDIDATES['coin'] == coin, 'address'])
     next_date = (pd.Timestamp(date) + pd.Timedelta(days=1)).strftime('%Y-%m-%d')
@@ -161,6 +165,21 @@ def process_day_coin(date, coin, tick_ms=None, hour_range=None):
     recent_vol = recent_vol.reindex(ticks, method='ffill')
     lo_cut, hi_cut = VOL_CUTS[coin]
 
+    # Recent order-flow intensity: trailing sum of order_statuses event count (opens, cancels,
+    # fills, rejects -- Report 01's own "environment busyness" measure, not a price-based
+    # quantity), same rolling window as recent_vol above for consistency. Filtered by the real
+    # 'minute' timestamp, not the source parquet's own 'date' column, since that column reflects
+    # which calendar file a row was read from rather than the row's actual trading-day membership
+    # (the same day-boundary distinction handled everywhere else in this project).
+    intensity_window = INTENSITY[(INTENSITY['coin'] == coin) &
+                                  (INTENSITY['minute'] >= window_start) &
+                                  (INTENSITY['minute'] < window_end)]
+    intensity_1m = intensity_window.set_index('minute')['event_count'].sort_index()
+    full_minutes = pd.date_range(window_start, window_end, freq='1min', inclusive='left')
+    intensity_1m = intensity_1m.reindex(full_minutes, fill_value=0)
+    recent_intensity = intensity_1m.rolling(f'{w}min').sum()
+    recent_intensity = recent_intensity.reindex(ticks, method='ffill')
+
     # Writes each hour's episodes to its own parquet file as soon as one candidate's data for
     # that hour is ready, instead of accumulating every candidate's full-window DataFrame in
     # memory before a single concat+write at the end. Measured necessary at 70ms resolution: one
@@ -219,6 +238,7 @@ def process_day_coin(date, coin, tick_ms=None, hour_range=None):
             hour_block, index=ticks).astype(str).str.zfill(2)
         ep['mid'] = mid
         ep['recent_vol'] = recent_vol
+        ep['recent_intensity'] = recent_intensity
         ep['recent_return'] = np.log(mid).diff()
         ep['inventory'] = fills.groupby(hour_block)['signed_notional'].cumsum().div(mid)
         ep['time_in_episode_s'] = (ticks - hour_start_ts).total_seconds()
@@ -295,7 +315,7 @@ def main():
         return
 
     log(f"Dates: {DATES[0]} .. {DATES[-1]} ({len(DATES)} clean days), coins: {COINS}, "
-        f"tick_ms: {args.tick_ms or TICK_S*1000}, workers: {N_WORKERS}")
+        f"tick_ms: {args.tick_ms or DEFAULT_TICK_MS}, workers: {N_WORKERS}")
     # Each task writes its own per-hour parquet files directly (see process_day_coin) rather
     # than returning a DataFrame to concatenate here -- concatenating the whole corpus into one
     # episodes_full.parquet at the end would hold the entire month in memory at once, exactly

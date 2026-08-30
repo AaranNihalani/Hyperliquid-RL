@@ -43,7 +43,20 @@ market_makers:
     features: percentile_ranks  # clusters on the same normalized feature space as mm_score
 
 env:
-  tick_freq_s: 30          # decision frequency (seconds)
+  tick_freq_s: 30          # NOTE: this key is shared by multiple subsystems for different
+                           # purposes -- the AS benchmark scripts (as_benchmark_pilot.py,
+                           # as_vs_real_mm_spread.py) genuinely use 30s here for their own
+                           # snapshot cadence and must stay untouched. episode_tick_ms below is
+                           # the RL episode's own dedicated resolution -- do not repurpose this
+                           # key for that, confirmed by checking every script that reads it
+                           # before almost changing this value and silently breaking the AS
+                           # benchmark's snapshot rate in the process.
+  episode_tick_ms: 70      # RL episode decision frequency in milliseconds: this project's
+                           # measured block time (Report 00) and the RL episode design's actual
+                           # resolution (Report 02 Section 2). episode_construction_full.py's
+                           # real runs have always passed --tick-ms 70 explicitly on the command
+                           # line; this is its default fallback so a bare run without that flag
+                           # matches the real design instead of silently reverting to 30s.
   max_inventory: 10        # max position in base units
   inventory_penalty: 1.0e-4  # lambda for inventory risk (explicit decimal: bare "1e-4" parses as
                               # a YAML string, not a float, under PyYAML's safe_load)
@@ -61,6 +74,18 @@ agent:
   gamma: 0.999             # matches CreditRL's validation-tuned value (Report 02 Section 6.1)
   n_steps: 1              # TD steps
   cql_alpha: 5.0          # CQL conservatism weight
+  reward_dampening_eta: 0.99   # AMM-ORL's own reported experimental value (their eta, dampens
+                                # holding PnL: DP_t = HP_t - max(0, eta*HP_t)) -- not to be
+                                # confused with the AS benchmark's risk-aversion eta (Report 02
+                                # Section 8). To be tuned on the validation folds, not assumed
+                                # final (Report 02 Section 4).
+  open_close_weight: 1.0       # AMM-ORL's own reward (their Eq. 6, R_t = TP_t + DP_t + OCR_t +
+                                # IP_t + SP_t) does not actually give OCR a separate tunable
+                                # weight at all -- it is summed with implicit weight 1, not a
+                                # literature-cited hyperparameter value the way eta above is.
+                                # Set to 1.0 to match their formula exactly rather than inventing
+                                # a number; kept as its own config key so it can still be tuned
+                                # away from 1 later if the validation folds show a reason to.
 
 training:
   n_steps: 100_000

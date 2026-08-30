@@ -6,11 +6,14 @@ own cited source for its encoder, and adds a multi-scale (Inception-style) convo
 plus multi-head self-attention on top of DeepLOB's original CNN-LSTM design, replacing the LSTM
 with attention. Two things are deliberately NOT copied from Attn-LOB's own numbers: their window
 (T=50) and label horizon (10) are event-counts on event-by-event LOB data (a Shenzhen Stock
-Exchange feed), not fixed-time ticks -- this project's data is reconstructed at a fixed 30-second
-tick instead (the RL environment's own decision frequency), so an event-count directly copied
-from a different sampling scheme would not mean the same thing here. The window used instead
-(configs/base.yaml, encoder.window_ticks) is grounded in Report 01's own measured order-flow
-persistence horizon.
+Exchange feed), not fixed-time ticks -- this project's data is reconstructed at a fixed 1-second
+tick instead (the encoder's own pretraining resolution, block-time per Report 00, not the same
+as the RL episode's own 70ms decision frequency -- see src/agents/encoder_bridge.py for how the
+two are reconciled), so an event-count directly copied from a different sampling scheme would
+not mean the same thing here. The window used instead (configs/base.yaml, encoder.window_ticks)
+was re-derived from this project's own mid-price return autocorrelation at 1s resolution
+(src/research/encoder/window_calibration.py), not Report 01's order-flow persistence horizon,
+which is an aggregate statistic answering a different question.
 
 Takes a window of raw LOB snapshots (bid/ask price and size at 10 levels per side, 40 values
 per tick) and produces a fixed-size embedding summarizing current book shape and how it has
