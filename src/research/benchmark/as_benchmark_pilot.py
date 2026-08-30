@@ -2,11 +2,18 @@
 Avellaneda-Stoikov benchmark, step 2: reservation-price/spread quoting engine + fill-simulation
 backtest, piloted on one day before scaling to the train/test evaluation.
 
-Formulas (verified against the original paper, papers/Avellaneda Stoikov 2008.pdf, and
-cross-checked against two independent implementations -- mdibo/Avellaneda-Stoikov's simulation
-and Hummingbot's production avellaneda_market_making strategy -- all three agree):
-    r_t      = mid_t - q_t * eta * sigma^2 * (T - t)              [reservation price]
-    spread_t = eta * sigma^2 * (T - t) + (2/eta) * ln(1 + eta/k)  [optimal total spread]
+Formulas: the reservation price matches papers/Avellaneda Stoikov 2008.pdf's own closed form
+exactly. The spread formula's eta*sigma^2*(T-t) term does NOT appear in the original paper's own
+optimal total spread (there, delta^a + delta^b = (2/eta)*ln(1+eta/k) is time-invariant -- the
+equal-and-opposite (T-t) terms in the individual bid/ask deltas cancel; verified directly against
+the paper's own worked numerical example). The time-varying spread below is a widely-used
+practical extension seen in two independent open-source implementations checked against this one
+-- mdibo/Avellaneda-Stoikov's simulation and Hummingbot's production avellaneda_market_making
+strategy, both of which include the same (T-t) spread term -- not itself Avellaneda-Stoikov
+(2008)'s own formula, and used here as a deliberate design choice (it lets the spread widen near
+the close the way Section 8 relies on) rather than a literature-verified identity:
+    r_t      = mid_t - q_t * eta * sigma^2 * (T - t)              [reservation price, matches AS 2008]
+    spread_t = eta * sigma^2 * (T - t) + (2/eta) * ln(1 + eta/k)  [total spread, practical extension]
     bid = r_t - spread_t/2, ask = r_t + spread_t/2
 
 sigma: day-level realized volatility (data/processed/of_trading_days.parquet, Report 01

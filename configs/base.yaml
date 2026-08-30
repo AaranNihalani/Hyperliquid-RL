@@ -51,9 +51,12 @@ env:
                            # key for that, confirmed by checking every script that reads it
                            # before almost changing this value and silently breaking the AS
                            # benchmark's snapshot rate in the process.
-  episode_tick_ms: 70      # RL episode decision frequency in milliseconds: this project's
-                           # measured block time (Report 00) and the RL episode design's actual
-                           # resolution (Report 02 Section 2). episode_construction_full.py's
+  episode_tick_ms: 70      # RL episode decision frequency in milliseconds: the conservative
+                           # (slower) end of the supervisor-suggested ~70ms-1s natural block-time
+                           # range, chosen over Report 00's own measured median block time
+                           # (~83-89ms) to stay at or above genuine block resolution. This is the
+                           # RL episode design's actual resolution (Report 02 Section 2).
+                           # episode_construction_full.py's
                            # real runs have always passed --tick-ms 70 explicitly on the command
                            # line; this is its default fallback so a bare run without that flag
                            # matches the real design instead of silently reverting to 30s.

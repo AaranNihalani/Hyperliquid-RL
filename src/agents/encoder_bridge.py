@@ -11,12 +11,12 @@ does not meaningfully change within a second at this market's scale) and conside
 than running the attention-based encoder 14x more often than necessary.
 
 Requires a 1-second LOB snapshot file (src/research/lob/lob_reconstruction_highfreq.py's output)
-to exist for the requested (date, coin) -- NOT available for every day in the 19-day clean RL
-universe. Checked directly: 8 of 19 days have no 1-second LOB data at all (2025-12-08, 09, 10,
-11, 12, 15, 16, 29) -- exactly the hyperparameter-validation folds' territory (Report 02 Section
-6.2, folds 5-9) plus fold 15's boundary day. This is a real, unresolved gap, not something this
-module works around silently: attempting to bridge for one of those days raises FileNotFoundError
-rather than guessing or falling back to something silently different.
+to exist for the requested (date, coin) -- not guaranteed for every day in the 19-day clean RL
+universe. `has_1s_lob(date, coin)` checks disk directly rather than consulting a hand-maintained day list,
+since a hardcoded "confirmed available" set silently goes stale the moment a background LOB-
+reconstruction job is still running or partially complete. Attempting to bridge a day/coin with
+no snapshot file raises FileNotFoundError rather than guessing or silently falling back to
+something else.
 
 Run this file directly to sanity-check the bridge end-to-end on a real day.
 """
@@ -37,14 +37,21 @@ from src.research.encoder.pretrain import (
     load_day_coin, raw_arrays, apply_size_scaling, build_dataset,
 )
 
-# Days confirmed to have 1-second LOB data (encoder's own 16 pretrain/val days, plus the 6 days
-# built for item [P]). Any other day in the 19-day RL universe will raise FileNotFoundError.
-DAYS_WITH_1S_LOB = {
-    '2025-12-01', '2025-12-02', '2025-12-03', '2025-12-04', '2025-12-05', '2025-12-06',
-    '2025-12-07', '2025-12-13', '2025-12-14', '2025-12-20', '2025-12-21', '2025-12-24',
-    '2025-12-25', '2025-12-27', '2025-12-28', '2025-12-30',
-    '2025-12-17', '2025-12-18', '2025-12-19', '2025-12-22', '2025-12-23', '2025-12-26',
-}
+def has_1s_lob(date, coin):
+    """True iff a 1-second LOB snapshot file actually exists on disk for this (date, coin)."""
+    return (SNAP_DIR / f'{date}_{coin}_{TICK_MS}ms.parquet').exists()
+
+
+class DaysWithLOB:
+    """Supports `date in DAYS_WITH_1S_LOB` as a quick per-date check (true if any of the three
+    coins has a snapshot for that date); per_second_embeddings below always re-checks the
+    specific (date, coin) pair it actually needs regardless of this coarser membership test."""
+
+    def __contains__(self, date):
+        return has_1s_lob(date, 'BTC') or has_1s_lob(date, 'ETH') or has_1s_lob(date, 'SOL')
+
+
+DAYS_WITH_1S_LOB = DaysWithLOB()
 
 
 def load_encoder(checkpoint_path, device='cpu'):
@@ -68,10 +75,10 @@ def per_second_embeddings(encoder, date, coin, size_mean, size_std, device='cpu'
     """Returns a pandas Series indexed by the 1-second tick_time each window ends on, valued at
     that window's 64-dim encoder embedding (as a length-64 float32 numpy array per entry).
     Raises FileNotFoundError if `date` has no 1-second LOB snapshot for `coin`."""
-    if date not in DAYS_WITH_1S_LOB:
+    if not has_1s_lob(date, coin):
         raise FileNotFoundError(
             f"No 1-second LOB snapshot exists for {coin} {date} -- see this module's docstring "
-            f"for the 8 RL clean-universe days this affects (hyperparameter-validation folds).")
+            f"for background on which RL clean-universe days this can affect.")
     df = load_day_coin(date, coin)
     mid, features = raw_arrays(df)
     features = apply_size_scaling(features, size_mean, size_std)
@@ -125,7 +132,12 @@ if __name__ == '__main__':
           f"{np.allclose(broadcasted[0], broadcasted[13])}, "
           f"changes at the next second boundary: {not np.allclose(broadcasted[13], broadcasted[15])}")
 
-    try:
-        per_second_embeddings(encoder, '2025-12-10', 'BTC', size_mean, size_std)
-    except FileNotFoundError as e:
-        print(f"\nConfirmed gap raises clearly rather than silently: {e}")
+    missing_day = next((d for d in ['2025-12-12', '2025-12-15', '2025-12-16', '2025-12-29']
+                         if not has_1s_lob(d, 'BTC')), None)
+    if missing_day:
+        try:
+            per_second_embeddings(encoder, missing_day, 'BTC', size_mean, size_std)
+        except FileNotFoundError as e:
+            print(f"\nConfirmed missing-day case raises clearly rather than silently: {e}")
+    else:
+        print("\nAll checked days currently have 1s LOB data -- no missing-day case to demonstrate.")

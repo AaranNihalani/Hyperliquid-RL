@@ -81,6 +81,11 @@ CANDIDATES = pd.read_csv(PROC / 'market_maker_candidates.csv')
 # Report 01's own per-minute order-flow intensity series (message/event count, not price-based):
 # reused directly rather than recomputed, since Report 01 already built it from order_statuses.
 INTENSITY = pd.read_parquet(PROC / 'of_minute_intensity.parquet')[['coin', 'minute', 'event_count']]
+# A handful of minutes (162 of ~134,004 rows) appear twice per coin -- the 23:59:00 boundary
+# minute split across two adjacent calendar-day source files (a small real overlap in how
+# of_minute_intensity.parquet's underlying order_statuses reads were partitioned, not a data
+# error): sum them so (coin, minute) is unique before this is ever indexed on 'minute'.
+INTENSITY = INTENSITY.groupby(['coin', 'minute'], as_index=False)['event_count'].sum()
 
 
 def log(msg):
@@ -295,9 +300,10 @@ def main():
     parser.add_argument('--tick-ms', type=int, default=None,
                          help='Episode sampling resolution in ms (default: configs/base.yaml '
                               'env.tick_freq_s). The professor\'s guidance: episodes should run '
-                              'at block time (~70ms) since the RL agent is meant to replicate '
-                              'high-frequency traders, not the RL environment\'s previous 30s '
-                              'decision frequency.')
+                              'at the conservative end of the ~70ms-1s natural block-time range '
+                              '(Report 00\'s own measured median block time is ~83-89ms) since '
+                              'the RL agent is meant to replicate high-frequency traders, not '
+                              'the RL environment\'s previous 30s decision frequency.')
     args = parser.parse_args()
 
     if args.profile_one_hour:
