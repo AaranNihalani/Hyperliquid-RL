@@ -404,14 +404,20 @@ fixing those was necessary to keep the report internally defensible, not optiona
 
 - **§6.3 rewritten** ("Volatility Regime and the Test Week" → "...Across the Final-Evaluation
   Folds"): the old section's entire premise (a single homogeneous low-vol test week) is resolved
-  by the rolling split, with real numbers — final-evaluation folds 10-15 span all three
-  volatility terciles for every coin (2 high/1 med/3 low), a genuine fix, not a rebranded
-  limitation.
+  by the rolling split, with real numbers — final-evaluation folds 10-15 (test days 2025-12-18,
+  19, 22, 23, 26, 29) span 1 high/1 medium/4 low across all three coins, an improvement over the
+  old design's complete absence of medium/high-vol test days even though the final-evaluation
+  slice still skews low.
+  *(Corrected 2026-08-30: an earlier version of this bullet and of §6.3 itself hand-derived the
+  wrong 6 calendar days for folds 10-15 — off by one fold position vs. the real
+  `rolling_fold_manifest.parquet` — and reported "2 high/1 med/3 low." Re-verified directly
+  against the manifest; both this bullet and the report are now fixed.)*
 - **New leakage finding**: the rolling split's earliest folds (0-4) overlap the encoder's own
   pretraining days (2025-12-01-05) — fold 0's test day is literally an encoder training day.
   Resolved by excluding folds 0-4 from all reported RL results (11 clean folds remain: 5-9 for
-  hyperparameter validation, 10-15 for final evaluation) — a real methodological decision, not a
-  formality, documented in §6.2 and as a new Limitations bullet.
+  hyperparameter validation, test days 2025-12-11/12/15/16/17; 10-15 for final evaluation, test
+  days 2025-12-18/19/22/23/26/29) — a real methodological decision, not a formality, documented
+  in §6.2 and as a new Limitations bullet.
 - **§7.2 rewritten**: "Full-scale construction: scoped, not run" → "Full-scale construction,"
   since [C] completed it (3.68B rows, 1,368 files) — the old text was simply false once C landed.
 - **§7.3 fixed**: still described the encoder's LOB corpus at the *old* 30-second/5-day scale
@@ -432,7 +438,7 @@ fixing those was necessary to keep the report internally defensible, not optiona
   no remaining stale AS-benchmark numbers, encoder-result numbers appear only in Report 03 (not
   duplicated/drifted elsewhere), 169/100 candidate counts consistent across all four reports.
 
-## [R] Resolution bridge — done and verified, but exposed a real data gap
+## [R] Resolution bridge — done and verified; data gap found, decision made, being closed
 
 Built `src/agents/encoder_bridge.py`: loads the frozen encoder checkpoint, recomputes the exact
 size-normalization scaler from the fixed `threshold_reference_days` (not saved alongside the
@@ -443,23 +449,30 @@ across all ticks within one second, confirmed it changes at the next second boun
 clean `FileNotFoundError` (not a silent fallback) when asked for a day with no 1-second LOB data.
 
 **That last check surfaced the real problem.** The 1-second LOB data needed to compute encoder
-embeddings only exists for the encoder's own 16 pretrain/val days, plus (once the LOB build
-running now finishes) the 6 new days built for `[P]`. Checked directly against the 19-day RL
-clean universe: **8 of 19 days have no 1-second LOB data at all — 2025-12-08, 09, 10, 11, 12, 15,
-16, 29 — which is almost exactly the hyperparameter-validation fold territory (folds 5-9's test
-days, plus their train-day boundaries, plus fold 15's boundary day)**. The primary RL agent
-cannot compute encoder embeddings for most of its own hyperparameter-validation folds as things
-currently stand. This needs a decision before `[H]` can actually train on the full fold set:
-- **(a)** Build 1-second LOB data for those 8 remaining days too (closes the gap completely,
-  costs another LOB reconstruction run, roughly proportional to the 6-day build already running
-  for `[P]`).
-- **(b)** Restrict the primary agent's hyperparameter validation to only the folds that do have
-  coverage, accepting fewer validation folds than the full 5-9 range.
-- **(c)** Some fallback embedding for uncovered days (e.g. the nearest available day's average
-  embedding) — the weakest option, would need a strong justification to be defensible.
+embeddings only existed for the encoder's own 16 pretrain/val days, plus the 6 days being built
+for `[P]`'s evaluation. Checked directly against the 19-day RL clean universe: **8 of 19 days had
+no 1-second LOB data at all — 2025-12-08, 09, 10, 11, 12, 15, 16, 29 — almost exactly the
+hyperparameter-validation fold territory (folds 5-9's real test days per the manifest: 11, 12, 15,
+16, 17, plus 08/09/10 from folds 5-9's train windows, plus 29 from fold 15's window)**. The
+primary RL agent could not compute encoder embeddings for most of its own hyperparameter-
+validation folds as things stood.
 
-Not decided yet — flagging here rather than picking one silently, per the standing rule on big
-design decisions.
+**Decision made (option (a) below, approved): build 1-second LOB data for all 8 remaining days.**
+`lob_remaining_days` (tmux, started 2026-08-30 11:54:59, dates 2025-12-08/09/10/11/12/15/16/29)
+is running now alongside `lob_p_days` (the original 6-day `[P]` build, dates 2025-12-17/18/19/
+22/23/26). Once both finish, all 19 RL clean-universe days will have 1-second LOB coverage and
+`[H]` is fully unblocked on this axis. Options considered and not taken:
+- (b) Restrict hyperparameter validation to only the folds with coverage — rejected, needlessly
+  weakens validation when the missing data is straightforward to build.
+- (c) A fallback embedding (e.g. nearest available day's average) for uncovered days — rejected,
+  weakest option, would need strong justification neither offered nor needed here.
+
+*(Note, 2026-08-30: the fold-day list above was originally hand-derived and wrong — off by one
+fold position (see the `[F]` correction above for the parallel Report 02 fix). Re-verified
+directly against `data/processed/rolling_fold_manifest.parquet`; the real folds 5-9 test days are
+11/12/15/16/17, and the real folds 10-15 test days are 18/19/22/23/26/29. The 8-day gap list
+itself — 08/09/10/11/12/15/16/29 — was independently checked against the manifest and was already
+correct; only the fold-label prose describing *why* those 8 days matter needed fixing.)*
 
 ## [P] Encoder-as-standalone benchmark — script drafted, blocked on the new LOB data
 
@@ -477,6 +490,13 @@ recent 1-second embedding, not the `[R]` broadcast logic (a different problem fo
 consumer). Verified the module imports and loads cleanly; cannot run the actual backtest until
 the new LOB days (`lob_p_days` tmux, in progress) finish.
 
+Evaluates on the real final-evaluation fold days for every coin — 2025-12-18, 19, 22, 23, 26, 29
+— matching how the finite/infinite AS variants already evaluate (6 shared test days per coin).
+*(Note, 2026-08-30: an earlier draft of this script's `EVAL_DAYS` mapped one wrong day per coin —
+including 2025-12-17, which is actually a hyperparameter-validation-fold day, not final-eval — a
+symptom of the same fold-numbering bug. Fixed to loop over the correct shared 6-day set for all
+three coins.)*
+
 ## Hyperparameters — confirmed as-is, no changes
 
 Network size `[64,64,64,64]`, batch size 256, learning rate 3e-4, gamma 0.999, CQL alpha 5.0 all
@@ -487,9 +507,12 @@ in config; fixed both the code and the text to agree.
 
 ## Immediately actionable right now
 
-- Nothing new is actionable until either running job finishes (`episode_build_full_v2`,
-  `lob_p_days`) or the `[H]` data-coverage decision above is made.
+- Nothing new is actionable until the three running jobs finish: `episode_build_full_v2`
+  (adding `recent_intensity`), `lob_p_days` (6 days for `[P]`'s evaluation), and
+  `lob_remaining_days` (the 8 gap-closing days for `[H]`, per the decision above).
 - `[P]`'s actual backtest becomes runnable the moment `lob_p_days` finishes.
+- `[H]` becomes fully unblocked on the data-coverage axis the moment `lob_remaining_days`
+  finishes (still separately gated on the RL training code itself, which hasn't been built yet).
 
 ## Downstream todo list (matches the dependency graph above)
 
@@ -504,7 +527,7 @@ in config; fixed both the code and the text to agree.
 | G | Calendar feature: one-hot hour/day-of-week + intensity feature | ✅ **Done** — `src/agents/features.py` verified; the *ablation* half is still blocked on `[H]` existing |
 | R | Resolution bridge (encoder embedding, 1s refresh / 70ms hold) | ✅ **Done, verified** — but see the data-coverage gap above |
 | P | Encoder-as-standalone benchmark | 🟡 **Script done, blocked on `lob_p_days`** |
-| H | RL training — primary (CQL + encoder) | 🔴 **Blocked** — needs the `[H]` data-coverage decision above, not just its listed prerequisites |
+| H | RL training — primary (CQL + encoder) | 🔴 **Blocked** — data-coverage decision made (build all 8 gap days), `lob_remaining_days` running; still needs the training code itself once data lands |
 | I | RL training — secondary (handcrafted-feature benchmark) | Blocked on G's ablation design (feature itself is ready) |
 | J | Rolling walk-forward evaluation vs. AS benchmark (finite + infinite + encoder-standalone) | Blocked on H, I, P |
 | K | Volatility-regime behaviour section | Blocked on J |

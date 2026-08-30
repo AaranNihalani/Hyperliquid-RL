@@ -11,7 +11,8 @@ Two things had to be resolved to make this possible, neither obvious in advance:
    (its own pretrain/val days) plus, once built, the 6 days this script evaluates on -- NOT the
    whole month. Evaluating on genuinely unseen days (not the encoder's own training days) means
    a fresh 1-second LOB build was needed first (src/research/lob/lob_reconstruction_highfreq.py
-   --dates, run for 2025-12-17/18/19/22/23/26).
+   --dates, run for the real final-evaluation fold days 2025-12-18/19/22/23/26/29 -- verified
+   against data/processed/rolling_fold_manifest.parquet, not hand-derived).
 2. The saved encoder checkpoint is backbone-only (the classification head was discarded after
    pretraining, by design -- the RL agent only ever needs embeddings, not predictions). Getting
    an actual directional signal out of the frozen embeddings needs a small linear probe fit on
@@ -51,13 +52,15 @@ from src.research.encoder.pretrain import ENC_CFG, build_dataset, threshold_labe
 # Same fitted A/k and calibrated eta as the finite/infinite AS variants (as_benchmark_results.csv,
 # as_benchmark_infinite_full.py) -- reused unchanged so this isolates the added signal term only.
 COIN_PARAMS = {
-    'BTC': dict(date='2025-12-17', A=42312.70912372557, K=0.1540479806920967, ETA=2.666280e-05, LOT_SIZE=0.01),
-    'ETH': dict(date='2025-12-10', A=1210138.8880018585, K=2.976649268511238, ETA=3.281289e-04, LOT_SIZE=0.1),
-    'SOL': dict(date='2025-12-09', A=13391826.552866379, K=55.330966799868904, ETA=9.761214e-03, LOT_SIZE=2.0),
+    'BTC': dict(A=42312.70912372557, K=0.1540479806920967, ETA=2.666280e-05, LOT_SIZE=0.01),
+    'ETH': dict(A=1210138.8880018585, K=2.976649268511238, ETA=3.281289e-04, LOT_SIZE=0.1),
+    'SOL': dict(A=13391826.552866379, K=55.330966799868904, ETA=9.761214e-03, LOT_SIZE=2.0),
 }
-# Final-evaluation fold test days (Report 02 Section 6.2, folds 10-15) -- the same days used for
-# the RL agents' own final evaluation, for a consistent, directly comparable evaluation set.
-EVAL_DAYS = {'BTC': '2025-12-17', 'ETH': '2025-12-18', 'SOL': '2025-12-19'}
+# Final-evaluation fold test days (Report 02 Section 6.2, folds 10-15, verified against the real
+# rolling_fold_manifest.parquet -- an earlier draft of this list was off by one fold position and
+# has been corrected). Same 6 days for every coin, matching how the finite/infinite AS variants
+# already evaluate (Report 02 Section 8), not one day per coin.
+EVAL_DAYS = ['2025-12-18', '2025-12-19', '2025-12-22', '2025-12-23', '2025-12-26', '2025-12-29']
 CHECKPOINT = REPO / 'experiments/20260829_141510_lob_encoder_pretrain/encoder_best.pt'
 KAPPA_SWEEP = [0.0, 0.5, 1.0, 2.0]  # signal-strength scaling: 0.0 reproduces the finite AS model
                                     # exactly (sanity check), the rest test whether the signal helps
@@ -148,24 +151,24 @@ if __name__ == '__main__':
     log(f"encoder loaded on {device}")
 
     results = []
-    for coin, date in EVAL_DAYS.items():
-        if date not in DAYS_WITH_1S_LOB:
-            log(f"SKIP {coin} {date}: no 1-second LOB data yet (run lob_reconstruction_highfreq.py "
-                f"--dates for this day first)")
-            continue
-        p = COIN_PARAMS[coin]
+    for coin, p in COIN_PARAMS.items():
         probe = fit_signal_probe(encoder, coin, device=device)
         size_mean, size_std = get_size_scaler(coin)
-        embs = per_second_embeddings(encoder, date, coin, size_mean, size_std, device=device)
-        signal_vals = 2 * probe.predict_proba(np.stack(embs.to_numpy()))[:, 1] - 1  # -> [-1, 1]
-        signal_series = pd.Series(signal_vals, index=embs.index).sort_index()
+        for date in EVAL_DAYS:
+            if date not in DAYS_WITH_1S_LOB:
+                log(f"SKIP {coin} {date}: no 1-second LOB data yet (run lob_reconstruction_highfreq.py "
+                    f"--dates for this day first)")
+                continue
+            embs = per_second_embeddings(encoder, date, coin, size_mean, size_std, device=device)
+            signal_vals = 2 * probe.predict_proba(np.stack(embs.to_numpy()))[:, 1] - 1  # -> [-1, 1]
+            signal_series = pd.Series(signal_vals, index=embs.index).sort_index()
 
-        for kappa in KAPPA_SWEEP:
-            bt = run_backtest_with_signal(date, coin, p['A'], p['K'], p['ETA'], p['LOT_SIZE'],
-                                           signal_series, kappa)
-            results.append(dict(coin=coin, date=date, kappa=kappa, **bt))
-            log(f"  {coin} {date} kappa={kappa}: equity=${bt['final_equity']:.2f}, "
-                f"fills={bt['n_fills']}, final_inv={bt['final_inventory']:.4f}")
+            for kappa in KAPPA_SWEEP:
+                bt = run_backtest_with_signal(date, coin, p['A'], p['K'], p['ETA'], p['LOT_SIZE'],
+                                               signal_series, kappa)
+                results.append(dict(coin=coin, date=date, kappa=kappa, **bt))
+                log(f"  {coin} {date} kappa={kappa}: equity=${bt['final_equity']:.2f}, "
+                    f"fills={bt['n_fills']}, final_inv={bt['final_inventory']:.4f}")
 
     if results:
         pd.DataFrame(results).to_csv(PROC / 'as_encoder_signal_results.csv', index=False)

@@ -88,7 +88,7 @@ for ax, coin in zip(axes, COIN_PARAMS):
     ax.plot(r['as_bid'].index, r['as_bid'], color='#F0A868', linewidth=1.0, linestyle='--', label='AS bid')
     ax.plot(r['as_ask'].index, r['as_ask'], color='#C0642E', linewidth=1.0, linestyle='--', label='AS ask')
     ax.set_ylabel('price (USD)')
-    ax.set_title(f'{coin} {r["date"]}: AS quoted bid/ask vs.\\ real market best bid/ask')
+    ax.set_title(f'{coin} {r["date"]}: AS quoted bid/ask vs. real market best bid/ask')
     ax.legend(loc='upper left', frameon=False, fontsize=8)
 axes[-1].set_xlabel('time (UTC)')
 
