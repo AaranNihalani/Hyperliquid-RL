@@ -34,9 +34,9 @@ graph TD
     classDef actionable fill:#fdecc8,stroke:#d9a441,stroke-width:1.5px,color:#1a1a1a;
     classDef todo fill:#f5f5f5,stroke:#b0b0b0,stroke-width:1px,color:#1a1a1a;
 
-    class A,B,C done;
-    class D,E actionable;
-    class F,G,H,I,J,K,L,M,N,O todo;
+    class A,B,C,D,E,F done;
+    class G actionable;
+    class H,I,J,K,L,M,N,O todo;
 ```
 
 Reports 00 and 01 are already done and are not on this graph — re-verified with a fresh
@@ -388,13 +388,45 @@ no fix needed there.
 
 ---
 
+## [F] and the 4-report continuity pass
+
+[F]'s literal scope (§2/§3/§6.2) expanded once the rewrite made other sections inconsistent —
+fixing those was necessary to keep the report internally defensible, not optional polish:
+
+- **§6.3 rewritten** ("Volatility Regime and the Test Week" → "...Across the Final-Evaluation
+  Folds"): the old section's entire premise (a single homogeneous low-vol test week) is resolved
+  by the rolling split, with real numbers — final-evaluation folds 10-15 span all three
+  volatility terciles for every coin (2 high/1 med/3 low), a genuine fix, not a rebranded
+  limitation.
+- **New leakage finding**: the rolling split's earliest folds (0-4) overlap the encoder's own
+  pretraining days (2025-12-01-05) — fold 0's test day is literally an encoder training day.
+  Resolved by excluding folds 0-4 from all reported RL results (11 clean folds remain: 5-9 for
+  hyperparameter validation, 10-15 for final evaluation) — a real methodological decision, not a
+  formality, documented in §6.2 and as a new Limitations bullet.
+- **§7.2 rewritten**: "Full-scale construction: scoped, not run" → "Full-scale construction,"
+  since [C] completed it (3.68B rows, 1,368 files) — the old text was simply false once C landed.
+- **§7.3 fixed**: still described the encoder's LOB corpus at the *old* 30-second/5-day scale
+  (43,185 ticks, 15 pairs) — a direct factual contradiction against Report 03 §2's now-current
+  1-second/16-day numbers, in the same document family describing the same corpus. Replaced with
+  a cross-reference to Report 03 §2 rather than a second, competing set of numbers.
+- **Two more Limitations bullets fixed**: "dataset construction is unrun" (done, per above) and
+  "test week is short" (no longer a single week) replaced with an accurate description of the
+  fold-overlap cost and the final-evaluation folds' calendar clustering.
+- **Callback-language cleanup**: found and rewrote 4 instances of "an earlier version of this
+  design..." / "an earlier pass of this analysis..." introduced during this same rewrite —
+  direct violations of the standing no-callback-language rule, caught on self-review before
+  being reported as done.
+- **Cross-report fix in Report 01**: its own Limitations section cited the AS benchmark's *old*
+  headline number ("profitable on 5 of 6 BTC test days") — stale since Report 02's η
+  recalibration (item 4b/4c) changed this to 3 of 6. Fixed to match.
+- **Verified**: all four reports recompile cleanly, zero undefined LaTeX references anywhere,
+  no remaining stale AS-benchmark numbers, encoder-result numbers appear only in Report 03 (not
+  duplicated/drifted elsewhere), 169/100 candidate counts consistent across all four reports.
+
 ## Immediately actionable right now
 
-- **[D]** Write Report 03 §2 with the final encoder results (66.43% balanced accuracy) — fully
-  unblocked, [B] is done.
-- **[E]** Implement the 72-train/24-test rolling walk-forward split on the new episode corpus —
-  fully unblocked, [C] is done (3.68B rows, 1,368 files in `data/processed/episodes/`).
-- Both can proceed in parallel; [F] and [G] follow once [E] is designed.
+- **[G]** Time-of-day cyclical feature + ablation design — fully unblocked, [E] is done.
+- [F] is done pending your review (checklist below). [H] onward stays blocked until then.
 
 ## Downstream todo list (matches the dependency graph above)
 
@@ -403,10 +435,10 @@ no fix needed there.
 | A | Verify episode-construction rewrite | ✅ **Done** — 19.1GB peak RSS confirmed |
 | B | Retrain encoder on 1s corpus | ✅ **Done** — 66.43% balanced accuracy (was 43.6%) |
 | C | Launch full episode build (19 clean days × 3 coins, hourly, 70ms) | ✅ **Done** — 3.68B rows, 1,368 files |
-| D | Write Report 03 §2 (encoder results vs. 30s baseline + Attn-LOB) | 🟢 **Actionable now** |
-| E | Implement 72-train/24-test rolling walk-forward split | 🟢 **Actionable now** |
-| F | Rewrite Report 02 §2/§3/§6.2 (Episode Definition, Rolling Window, Split) | Blocked on E |
-| G | Time-of-day cyclical feature + ablation design (item C6) | Blocked on E |
+| D | Write Report 03 §2 (encoder results vs. 30s baseline + Attn-LOB) | ✅ **Done** — rewritten, compiled, visually verified. Flags the encoder/RL resolution mismatch (1s vs. 70ms) as an open design question, resolution proposed (refresh embedding once per second) but not yet implemented |
+| E | Implement 72-train/24-test rolling walk-forward split | ✅ **Done** — 16 folds, `data/processed/rolling_fold_manifest.parquet`, ~10,824-11,616 episodes/fold (avg ~11,320), matches professor's ~15,000 estimate's order of magnitude |
+| F | Rewrite Report 02 §2/§3/§6.2 (Episode Definition, Rolling Window, Split) | ✅ **Done** — rewritten, plus a full 4-report continuity pass (see below). Compiled, visually verified. Awaiting your review. |
+| G | Time-of-day cyclical feature + ablation design (item C6) | 🟢 **Actionable now** |
 | H | RL training — primary (CQL + encoder, item C7) | Blocked on D, G |
 | I | RL training — secondary (handcrafted-feature benchmark) | Blocked on G |
 | J | Rolling walk-forward evaluation vs. AS benchmark (finite + infinite) | Blocked on H, I |
