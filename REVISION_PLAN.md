@@ -334,8 +334,40 @@ confirmation to get a first baseline result before iterating further, not new gu
 | Session | Job | Graph node | Status |
 |---|---|---|---|
 | `episode_profile_day` | Full 24h memory profile at 70ms (BTC, 2025-12-15) | [A] | ✅ **Done** |
-| `episode_build_full` | Full episode build, 19 clean days × 3 coins, hourly, 70ms, 6 workers | [C] | ✅ **Done** |
+| `episode_build_full` | Full episode build, 19 clean days × 3 coins, hourly, 70ms, 6 workers | [C] | ✅ **Done** (superseded by v3 below) |
 | `encoder_retrain_highfreq` | Retraining the encoder on the 1s corpus, GPU | [B] | ✅ **Done** |
+| `lob_p_days` | 1s LOB build, 6 days for `[P]`'s evaluation (2025-12-17/18/19/22/23/26) | [P] | ✅ **Done** (18/18 pairs, finished ~13:20) |
+| `episode_build_full_v2` | Rebuild adding `recent_intensity` feature | [C] | 🔴 **Crashed** — real bug, see below. Superseded by v3 |
+| `episode_build_full_v3` | Same rebuild, with the crash fixed | [C] | 🟡 **Running** (started 13:16:37) |
+| `lob_remaining_days` | 1s LOB build, 8 gap-closing days for `[H]` (2025-12-08/09/10/11/12/15/16/29) | [H] | 🟡 **Running** (14/24 pairs as of 13:30) |
+| (bare background, not tmux) | `as_vs_real_mm_spread.py` / `as_quotes_vs_market.py` regen — fixing the `vs.\ ` title bug found in the audit | Figs. 14/15 | 🟡 **Running** (2 of 3 coins done as of 13:33) |
+
+**`episode_build_full_v2` crashed with a real bug, not an infrastructure issue.** The new
+`recent_intensity` feature (added earlier this session) does `set_index('minute')` on
+`of_minute_intensity.parquet` without deduplicating first. 162 of that file's ~134,004 rows are
+genuine duplicates: the 23:59:00 boundary minute gets logged once from each of two adjacent
+calendar-day source files (a small real overlap in how the raw data was originally partitioned,
+not corruption). When a trading-day window included one of those minutes, `.reindex()` hit two
+rows claiming the same timestamp and raised `ValueError: cannot reindex on an axis with duplicate
+labels`, killing the whole 57-task job near the end of its ~104-minute run (56/57 pairs had
+already completed and their files are intact). Fixed by summing duplicate `(coin, minute)` rows
+in `episode_construction_full.py` right after loading `INTENSITY`, verified, relaunched as
+`episode_build_full_v3`.
+
+**Correction to the systemd-run infrastructure note below**: re-checked `/proc/<pid>/cgroup` for
+today's jobs and found `episode_build_full_v3` (launched with the exact `systemd-run --user
+--scope --unit=... tmux new-session -d ...` pattern documented as verified-correct) sitting in
+`session-<N>.scope`, **not** `user@1008.service/app.slice/...` as expected. Root cause: a tmux
+server was already running under this session (from earlier `lob_p_days`/`lob_remaining_days`
+launches, themselves plain `tmux new -d` without the wrapper); new `tmux new-session -d` calls
+attach to that existing server rather than getting freshly isolated, regardless of wrapping the
+new command in `systemd-run`. The wrapper only protects a launch that starts a genuinely new tmux
+server. Separately verified this account's actual logind policy directly (`loginctl show-user
+aaran`: `Linger=yes`; `/etc/systemd/logind.conf`: `KillUserProcesses` defaults to `no`) — both are
+exactly the settings that keep user processes alive across session/SSH disconnects regardless of
+which cgroup they land in, so today's jobs are not actually at risk from this, but the "verified
+launch pattern" claim below should be read as "verified once, under different circumstances," not
+as a guarantee that survives an already-running tmux server.
 
 **[A] result: the per-hour-file memory fix is confirmed working.** Full 24-hour run, BTC,
 70ms, all candidates: 24.5 min wall clock, exit 0, **peak RSS 19.1GB** (bounded, not the
@@ -497,6 +529,53 @@ including 2025-12-17, which is actually a hyperparameter-validation-fold day, no
 symptom of the same fold-numbering bug. Fixed to loop over the correct shared 6-day set for all
 three coins.)*
 
+## Full 4-report audit — 2026-08-30
+
+User-requested comprehensive audit ("incredibly thorough, as if your life depends on it") of all
+four reports, no changes during the audit itself. Run as 5 parallel agents (one per report, plus
+one dedicated to cross-report/repo-wide consistency), each independently fact-checking against
+real data files, source code, `configs/base.yaml`, and the actual PDFs in `papers/` rather than
+re-reading the prose. 27 findings, most-severe first; 24 fixed and recompiled, 2 pending on the
+background jobs above.
+
+| # | Report(s) | Finding | Fixed? |
+|---|---|---|---|
+| 1 | 00 | Candidates #2/#3 swapped throughout the quote-footprint discussion (quote counts and dual-layer pattern attributed to the wrong address, 3 places) | ✅ |
+| 2 | 02 | 70ms called "measured block time (Report 00)" when Report 00 measured ~83-89ms; self-contradicted 147 lines later. Fixed in report text, `configs/base.yaml` comment, and `episode_construction_full.py` comment | ✅ |
+| 3 | 02/03 | Fabricated "train/validation raw-accuracy gap (≈65% vs ≈51-54%)" attributed to Report 03 — Report 03 never reports that pair of numbers; conflated two different metrics | ✅ (rewritten using genuinely available evidence) |
+| 4 | 02 (figures) | Figs. 14/15 still showed the `vs.\ ` backslash artifact in the compiled PDF — source fixed earlier but images never regenerated | 🟡 regen jobs running |
+| 5 | 03 | `encoder_bridge.py`'s `DAYS_WITH_1S_LOB` was a hardcoded set that had gone stale relative to disk (claimed 6 days available, only 1 existed) | ✅ (root-caused: replaced with a live disk check, `has_1s_lob()`) |
+| 6 | 02 | AS benchmark spread formula's σ²(T-t) term claimed "verified against the original paper" — the actual 2008 paper's spread has no such term (it cancels); this project's version is a deliberate practical extension, not a literature-verified identity | ✅ |
+| 7 | 00 | Near-miss median MM score stale at the old top-3% cutoff (0.768); recomputed at the real top-1% cutoff = 0.870 (population median 0.475→0.472) | ✅ |
+| 8 | 01 | Ceiling-hit tally said "6 of them BTC"; real breakdown is 5 BTC + 1 ETH + 1 SOL | ✅ |
+| 9 | 03 | "FastLOB" misattributed to Attn-LOB (it's from the other Guo paper, AMM-ORL) | ✅ |
+| 10 | 02 vs 03 | Report 02 said the encoder follows DeepLOB; Report 03/code docstring say Attn-LOB. Reconciled on Attn-LOB (matches the actual code) | ✅ |
+| 11 | 02 & 03 | Encoder "106,627 parameters" was encoder+discarded-head; the deployed encoder alone is 106,432 | ✅ |
+| 12 | 00 | Floor-loosening containment claimed "99.6-99.8%"; every actual table row shows 100.0% | ✅ |
+| 13 | 02 | "Learning rate 3e-4, CreditRL precedent" cherry-picked one of CreditRL's 4 separate learning rates (only the critic's is 3e-4) | ✅ |
+| 14 | 03 | Cited "Report 02 Section 6.2" for the weekend/festival-day breakdown; that's actually Report 01 Section 5 | ✅ |
+| 15 | 02 | Fold-overlap description undercounted: folds 0 and 1's entire *train* sets also fall inside the encoder's pretraining window, not just their test days | ✅ |
+| 16 | 02 | "Peak ~19.4GB/worker" vs. this file's own logged 19.1GB for the same profiling run | ✅ |
+| 17 | 02 | §7.2 dataset row/file counts sourced from a build that was mid-rebuild at time of writing | 🟡 pending `episode_build_full_v3` |
+| 18 | 01 | Gamma-ceiling refit and gamma-vs-volatility Spearman numbers had no generating script anywhere in the repo | ✅ (restored `order_flow_gamma_ceiling_refit.py` and `order_flow_gamma_drivers.py`, both verified to reproduce the reported numbers; one BTC correlation corrected −0.462/−0.489 → −0.467/−0.494) |
+| 19 | 00 | Timestamp-granularity numbers (§2.4) had no generating script (`mm_timestamp_diagnosis.py` referenced but missing) | ✅ (restored, reproduces every number in the report exactly) |
+| 20 | 00 | Maker/taker join resolution rate (93.2%/6.8%) only traceable to a single-day pilot, not the full-month pipeline | ✅ (text now says so honestly rather than implying full-pipeline provenance) |
+| 21 | 02/03 | DeepLOB citation has no PDF in `papers/` | ✅ (resolved via #10) |
+| 22 | 02 | Granger & Newbold citation has no PDF in `papers/` | ✅ (de-named, kept as generic statistical statement) |
+| 23 | 00 | Inventory-turnover correlation "0.02-0.27" rounds incorrectly; real range is 0.02-0.26 | ✅ |
+| 24 | 01 | "333 zero-minutes" ambiguous — actually 111 distinct minutes × 3 coins | ✅ |
+| 25 | 03 | Attn-LOB "~7s window/~1.4s horizon" rests on an assumed inter-event rate the paper never states directly | ✅ (caveated) |
+| 26 | 03 | ACF re-crosses significance at lag 30s; framing didn't acknowledge it | ✅ (caveated, doesn't change the window/horizon design) |
+| 27 | (repo-wide) | Some figures in `figures/order_flow/` and `figures/eda/` are unreferenced by any report | informational, no fix needed |
+
+**Bonus, found while fixing #17**: a real crash bug in `episode_construction_full.py` (see the
+`episode_build_full_v2` crash writeup above) — not one of the 27 audit findings, since the audit
+was of the reports, but caught in the same sitting.
+
+All fixes verified against real data/code before being applied (not guessed), and all four
+reports recompile cleanly with zero undefined cross-references after every fix. Full detail on
+each individual fix is in the actual report diffs and commit history, not duplicated here.
+
 ## Hyperparameters — confirmed as-is, no changes
 
 Network size `[64,64,64,64]`, batch size 256, learning rate 3e-4, gamma 0.999, CQL alpha 5.0 all
@@ -507,10 +586,16 @@ in config; fixed both the code and the text to agree.
 
 ## Immediately actionable right now
 
-- Nothing new is actionable until the three running jobs finish: `episode_build_full_v2`
-  (adding `recent_intensity`), `lob_p_days` (6 days for `[P]`'s evaluation), and
-  `lob_remaining_days` (the 8 gap-closing days for `[H]`, per the decision above).
-- `[P]`'s actual backtest becomes runnable the moment `lob_p_days` finishes.
+- **Full 4-report audit completed 2026-08-30** (user-requested, "incredibly thorough," 5 parallel
+  agents each independently fact-checking one report or cross-report/repo-wide consistency
+  against real data, code, config, and cited papers). 27 findings, ranked by severity; 24 fixed
+  and recompiled (see the dedicated audit section below for the full list). 2 remain, both
+  blocked purely on the background jobs above finishing, not on any further decision:
+  - Figures 14/15 need their regeneration jobs (above) to land.
+  - Report 02 §7.2's dataset row/file count (3,678,172,280 rows / 1,368 files) needs reconfirming
+    against `episode_build_full_v3`'s actual output once it finishes — very unlikely to change
+    (adding one feature column shouldn't change row/file counts) but not yet rubber-stamped.
+- `[P]`'s actual backtest becomes runnable now that `lob_p_days` has finished.
 - `[H]` becomes fully unblocked on the data-coverage axis the moment `lob_remaining_days`
   finishes (still separately gated on the RL training code itself, which hasn't been built yet).
 
@@ -520,7 +605,7 @@ in config; fixed both the code and the text to agree.
 |---|---|---|
 | A | Verify episode-construction rewrite | ✅ **Done** — 19.1GB peak RSS confirmed |
 | B | Retrain encoder on 1s corpus | ✅ **Done** — 66.43% balanced accuracy (was 43.6%) |
-| C | Launch full episode build (19 clean days × 3 coins, hourly, 70ms) | 🟡 **Rebuilding** (`episode_build_full_v2`, adding `recent_intensity`) |
+| C | Launch full episode build (19 clean days × 3 coins, hourly, 70ms) | 🟡 **Rebuilding** (`episode_build_full_v3`, adding `recent_intensity`; v2 crashed on a real duplicate-minute bug, now fixed) |
 | D | Write Report 03 §2 (encoder results vs. 30s baseline + Attn-LOB) | ✅ **Done** — rewritten, compiled, visually verified |
 | E | Implement 72-train/24-test rolling walk-forward split | ✅ **Done** — 16 folds, `data/processed/rolling_fold_manifest.parquet` |
 | F | Rewrite Report 02 §2/§3/§6.2 (Episode Definition, Rolling Window, Split) | ✅ **Done** — plus a full 4-report continuity pass. Awaiting your review. |
