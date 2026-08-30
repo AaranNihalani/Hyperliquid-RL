@@ -6,40 +6,37 @@ this is the single source of truth for "did we miss anything from the professor.
 
 ## Dependency graph: current state → all reports finished
 
-Two independent tracks start now in parallel (encoder pipeline vs. RL-episode pipeline), merging
-before RL agent training can begin. Yellow = start here now. Green = done when everything above
-it is done.
+Green = done. Amber = actionable now. White = blocked, waiting on something above it.
 
 ```mermaid
 graph TD
-    subgraph Track1["Track 1: Encoder — independent, ready now"]
-        B["[B] Retrain encoder on 1s corpus"] --> D["[D] Write Report 03 §2<br/>(encoder results vs. 30s baseline + Attn-LOB)"]
-    end
+    A["[A] Verify episode-construction rewrite"] --> C["[C] Full episode build<br/>19 clean days × 3 coins, hourly, 70ms"]
+    B["[B] Retrain encoder on 1s corpus"] --> D["[D] Write Report 03 §2<br/>encoder results vs. 30s baseline + Attn-LOB"]
+    C --> E["[E] 72-train / 24-test<br/>rolling walk-forward split"]
+    E --> F["[F] Rewrite Report 02 §2/§3/§6.2<br/>Episode Definition, Rolling Window, Split"]
+    E --> G["[G] Time-of-day cyclical feature<br/>+ ablation design"]
 
-    subgraph Track2["Track 2: RL episodes — independent, ready now"]
-        A["[A] Verify episode-construction rewrite<br/>(70ms / 1hr profile)"] --> C["[C] Launch full episode build<br/>(19 clean days × 3 coins, hourly, 70ms)"]
-        C --> E["[E] Implement 72-train / 24-test<br/>rolling walk-forward split"]
-        E --> F["[F] Rewrite Report 02 §2/§3/§6.2<br/>(Episode Definition, Rolling Window, Split)"]
-        E --> G["[G] Time-of-day cyclical feature<br/>+ ablation design"]
-    end
+    D --> H["[H] RL training — primary<br/>CQL + encoder embeddings"]
+    G --> H
+    G --> I["[I] RL training — secondary<br/>handcrafted-feature benchmark"]
 
-    G --> H["[H] RL training — primary<br/>(CQL + encoder embeddings)"]
-    D --> H
-    G --> I["[I] RL training — secondary<br/>(handcrafted-feature benchmark)"]
-
-    H --> J["[J] Rolling walk-forward evaluation<br/>(primary vs. secondary vs. AS benchmark)"]
+    H --> J["[J] Rolling walk-forward evaluation<br/>primary vs. secondary vs. AS benchmark"]
     I --> J
 
     J --> K["[K] Volatility-regime behaviour section"]
-    K --> L["[L] Synthesis<br/>(ties back to Report 00/01 findings)"]
-    L --> M["[M] Limitations (Report 03)"]
-    M --> N["[N] Assemble + compile Report 03 in full"]
+    K --> L["[L] Synthesis<br/>ties back to Report 00/01 findings"]
+    L --> M["[M] Limitations — Report 03"]
     F --> N
-    N --> O["[O] ALL REPORTS FINISHED<br/>(00 done, 01 done, 02 done, 03 done)"]
+    M --> N["[N] Assemble + compile Report 03 in full"]
+    N --> O["[O] ALL REPORTS FINISHED"]
 
-    style A fill:#fff3b0,stroke:#333,stroke-width:2px
-    style B fill:#fff3b0,stroke:#333,stroke-width:2px
-    style O fill:#b7e4c7,stroke:#333,stroke-width:2px
+    classDef done fill:#d9f2e3,stroke:#4c9a6a,stroke-width:1.5px,color:#1a1a1a;
+    classDef actionable fill:#fdecc8,stroke:#d9a441,stroke-width:1.5px,color:#1a1a1a;
+    classDef todo fill:#f5f5f5,stroke:#b0b0b0,stroke-width:1px,color:#1a1a1a;
+
+    class A,B,C done;
+    class D,E actionable;
+    class F,G,H,I,J,K,L,M,N,O todo;
 ```
 
 Reports 00 and 01 are already done and are not on this graph — re-verified with a fresh
@@ -57,7 +54,7 @@ stale-reference sweep, no open items against either.
 | 4c | Infinite-horizon AS variant (T → ∞) | **Done** — implemented, backtested, written into Report 02 §8.5 with table + figure, recompiled and visually verified |
 | 4d | κ/A fit R² for SOL and ETH | **Done** |
 | 5 | Adverse selection scope (flow toxicity out of scope) | **Done** |
-| 6 | Report 03 encoder input frequency (high-freq LOB, not 30s) | **Running** — LOB corpus rebuild done (48/48), encoder retraining on it now (`encoder_retrain_highfreq` tmux) |
+| 6 | Report 03 encoder input frequency (high-freq LOB, not 30s) | **Done** — retrained, 66.43% balanced accuracy (was 43.6%), checkpoint saved. Report 03 §2 write-up still to do ([D]) |
 
 ## Status summary — follow-up call notes (see full section below)
 
@@ -327,19 +324,28 @@ confirmation to get a first baseline result before iterating further, not new gu
 
 | Session | Job | Graph node | Status |
 |---|---|---|---|
-| `episode_profile_day` | Full 24h memory profile at 70ms (BTC, 2025-12-15) | [A] | **Done, succeeded** — see below |
-| `encoder_retrain_highfreq` | Retraining the encoder on the 1s corpus, GPU | [B] | **Running** (relaunch #3, 14:01 2026-08-29) |
+| `episode_profile_day` | Full 24h memory profile at 70ms (BTC, 2025-12-15) | [A] | ✅ **Done** |
+| `episode_build_full` | Full episode build, 19 clean days × 3 coins, hourly, 70ms, 6 workers | [C] | ✅ **Done** |
+| `encoder_retrain_highfreq` | Retraining the encoder on the 1s corpus, GPU | [B] | ✅ **Done** |
 
 **[A] result: the per-hour-file memory fix is confirmed working.** Full 24-hour run, BTC,
 70ms, all candidates: 24.5 min wall clock, exit 0, **peak RSS 19.1GB** (bounded, not the
-old ~394GB/day extrapolation), 77.76M rows across 24 hour-files. Ready to launch the full
-57-pair (19 clean days × 3 coins) build.
+old ~394GB/day extrapolation), 77.76M rows across 24 hour-files.
 
-**[B] partial result before the infrastructure incident (see below) cut it off at epoch 23/30**:
-genuinely exciting — **best balanced accuracy ≈66.3–66.4%** (epochs 12-22 all NaN-free, real
-numbers), against the old 30-second-resolution encoder's 43.6%. A ~23-point jump, strongly
-supporting the professor's frequency critique. Not final (run was cut off, being relaunched from
-scratch since there's no checkpoint-resume path), but a strong early signal for Report 03 §2.
+**[C] result — the full RL episode corpus exists.** Launched by the user directly (14:12:59
+2026-08-29, avoiding the infrastructure issue below), completed in ~2h40min (much faster than the
+~4h estimate): **57/57 (date, coin) pairs, 3,678,172,280 rows across 1,368 per-hour parquet
+files** in `data/processed/episodes/`. This is the input for [E] (rolling walk-forward split).
+
+**[B] result — encoder retraining finished successfully, via its own normal early stopping,
+not killed.** Also launched by the user directly (14:15:10 2026-08-29). Stopped itself cleanly
+at epoch 15 when `early_stop_patience=5` triggered (5 epochs with no val-balanced-accuracy
+improvement) — this is the intended, designed behavior, not a crash; the tmux session then closed
+itself as expected once the script's `run()` returned. **Final result: best val balanced accuracy
+= 0.6643 at epoch 10** (per-class recall: down=0.790, flat=0.446, up=0.756), checkpoint saved to
+`experiments/20260829_141510_lob_encoder_pretrain/encoder_best.pt`. Against the old 30-second-
+resolution encoder's 43.6%, this is a genuine ~23-point improvement — strong, complete support
+for the professor's frequency critique, ready to write up in Report 03 §2 ([D]).
 
 **Infrastructure incident — root cause found on the SECOND recurrence, not the first.**
 Both jobs died silently twice before landing correctly:
@@ -384,21 +390,21 @@ no fix needed there.
 
 ## Immediately actionable right now
 
-- **[C]** Launch the full episode build (19 clean days × 3 coins, hourly episodes, 70ms ticks) —
-  fully unblocked now that [A] confirmed the memory fix works. Only remaining prerequisite: [B]
-  (encoder retrain) finishing, since it doesn't block [C] but shares the machine's memory/GPU
-  headroom — check load before launching if [B] is still running.
-- Everything else (D onward) is still blocked on B or C/E finishing.
+- **[D]** Write Report 03 §2 with the final encoder results (66.43% balanced accuracy) — fully
+  unblocked, [B] is done.
+- **[E]** Implement the 72-train/24-test rolling walk-forward split on the new episode corpus —
+  fully unblocked, [C] is done (3.68B rows, 1,368 files in `data/processed/episodes/`).
+- Both can proceed in parallel; [F] and [G] follow once [E] is designed.
 
 ## Downstream todo list (matches the dependency graph above)
 
 | Node | Item | Status |
 |---|---|---|
-| A | Verify episode-construction rewrite | **Done** — 19.1GB peak RSS confirmed, fix works |
-| B | Retrain encoder on 1s corpus | **Running** (relaunch #3, correct persistent scope) — partial result already ~66.3-66.4% bal. acc. vs. old 43.6% |
-| C | Launch full episode build (19 clean days × 3 coins, hourly, 70ms) | **Actionable now** — A is done, unblocked |
-| D | Write Report 03 §2 (encoder results vs. 30s baseline + Attn-LOB) | Blocked on B |
-| E | Implement 72-train/24-test rolling walk-forward split | Blocked on C |
+| A | Verify episode-construction rewrite | ✅ **Done** — 19.1GB peak RSS confirmed |
+| B | Retrain encoder on 1s corpus | ✅ **Done** — 66.43% balanced accuracy (was 43.6%) |
+| C | Launch full episode build (19 clean days × 3 coins, hourly, 70ms) | ✅ **Done** — 3.68B rows, 1,368 files |
+| D | Write Report 03 §2 (encoder results vs. 30s baseline + Attn-LOB) | 🟢 **Actionable now** |
+| E | Implement 72-train/24-test rolling walk-forward split | 🟢 **Actionable now** |
 | F | Rewrite Report 02 §2/§3/§6.2 (Episode Definition, Rolling Window, Split) | Blocked on E |
 | G | Time-of-day cyclical feature + ablation design (item C6) | Blocked on E |
 | H | RL training — primary (CQL + encoder, item C7) | Blocked on D, G |
