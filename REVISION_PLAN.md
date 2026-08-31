@@ -665,6 +665,140 @@ in config; fixed both the code and the text to agree.
 - `[H]` becomes fully unblocked on the data-coverage axis the moment `lob_remaining_days`
   finishes (still separately gated on the RL training code itself, which hasn't been built yet).
 
+## `[H]`/`[I]` RL training design — decisions made 2026-08-31
+
+Researched the full design directly against Report 02 §4 (state/action/reward spec), the actual
+episode parquet schema, `data/processed/rolling_fold_manifest.parquet`, and confirmed library
+availability, before proposing anything. Key facts established:
+
+- **Library**: `d3rlpy` 2.8.1 is installed and is the project's actual intended library --
+  `environment.yml` names it explicitly for "CQL, TD3+BC, BC, AWAC," and it's exactly what
+  CreditRL used for their own CQL (their SAC-based variant). `environment.yml` pins
+  `pytorch=2.4` but the live env has `torch 2.13.0` -- unverified compatibility, first thing to
+  check before building anything.
+- **Episode data already has everything needed**: `bid_offset`/`ask_offset` (the real candidate's
+  own observed quotes -- offline RL learns from these as expert demonstrations, same paradigm as
+  AMM-ORL/CreditRL) and a fully-computed `reward` column per tick. No reward logic needs
+  reimplementing.
+- **Scale concern surfaced, not yet solved**: each fold's training set is ~11,320 candidate-hour
+  episodes at 70ms ticks -- on the order of 500-600M transition rows per fold. A dense observation
+  array at that scale would be 200GB+ per fold, not practical to hold in memory (especially
+  sharing this box with other users). **Subsampling per fold will be needed before any training
+  run is affordable** -- this wasn't accounted for in the original dependency-graph scoping and
+  needs its own decision (how many transitions per fold, sampled how) before `[I]`'s pilot run.
+
+**Decisions made (user-approved)**:
+1. **Build/pilot `[I]` (secondary, handcrafted-feature) before `[H]` (primary, encoder-based)** --
+   faster path to a first real result, de-risks the shared plumbing (state builder, dataset
+   builder, CQL trainer, backtest harness) before adding encoder complexity. Report 02's own
+   Limitations section already flagged `[I]` as "the one that can actually be trained today."
+2. **Adopt CreditRL's full d3rlpy hyperparameter set exactly**, not just the subset already in
+   `configs/base.yaml`. Added to `configs/base.yaml`'s `agent:` section: `n_critics: 2`,
+   `dropout_rate: 0.2`, `action_scaler: min_max`, `scaler: min_max`, `reward_scaler: min_max`,
+   `n_action_samples: 10`, `alpha_threshold: 10`, `initial_alpha: 1.0`, `weight_decay: 1.0e-4`,
+   `use_batch_norm: false`. Explicitly NOT adopted: CreditRL's `n_epochs=20` (this project uses
+   `training.n_steps=100_000` gradient steps instead, since the per-fold dataset is orders of
+   magnitude larger) and `q_func_factory='mean'` (already d3rlpy's own default, nothing to
+   override). *(Report 02's own hyperparameter text and table need updating to reflect this --
+   not yet done, flagged as a pending report change subject to the usual review-before-settled
+   rule.)*
+
+**Hyperparameter search cost, explained to the user**: a genuine grid search (3-5 candidate
+configs x 5 tuning folds x 2 agents) would run roughly 22-37 hours of wall-clock compute, using a
+rough 30-60 min per-(fold, config) estimate once subsampling is in place (dominated by GPU
+contention uncertainty on this shared box, not raw step count -- 100,000 CQL gradient steps at
+batch 256 on a [64,64,64,64] network is cheap per step). Recommended and agreed: start with a
+single config on a single fold, only widen the search if that result looks clearly bad or
+ambiguous, rather than committing to a grid upfront.
+
+**Terminal-flag design**: `terminal=True` at the end of every hour-long episode, not per calendar
+day. Justified because `inventory` is computed via `.groupby(hour_block).cumsum()` in
+`episode_construction_full.py` -- it hard-resets to zero at every hour boundary by construction,
+a genuine environment reset (not a wall-clock timeout on an otherwise-continuous process), so
+there is nothing correct to bootstrap through across the boundary.
+
+**Staging order agreed** (risk-reduction first, matching this project's own "pilot before
+scaling" pattern used throughout episode construction / AS benchmark / encoder pretraining):
+1. d3rlpy 2.8.1 + torch 2.13.0 compatibility check
+2. `src/agents/state_builder.py` -- shared observation-vector assembly, encoder step swappable
+3. `src/agents/rl_dataset.py` -- fold data -> `d3rlpy.dataset.MDPDataset` (with subsampling)
+4. `src/agents/cql_trainer.py` -- thin wrapper around d3rlpy CQL using the config above
+5. Pilot `[I]` on a single fold end-to-end
+6. `src/research/rl/backtest_policy.py` -- evaluation harness reusing the AS-benchmark
+   event-driven fill-simulation pattern (`as_benchmark_pilot.py`/`as_encoder_signal.py`), sourcing
+   quotes from the trained policy instead of a closed-form formula
+7. Pilot `[H]` on the same single fold, wiring `encoder_bridge.py` into `state_builder.py`
+8. Hyperparameter tuning, folds 5-9 only, per the cost-scoping above
+9. Full 11-fold (5-15) training + evaluation for both agents
+10. `[J]` -- assemble the full primary vs. secondary vs. AS-finite vs. AS-infinite vs.
+    `[P]`-encoder-standalone comparison
+
+## `[H]`/`[I]` pipeline built and confirmed working end-to-end (2026-08-31)
+
+Steps 1-6 of the staging above are built. **The secondary (`[I]`) pilot ran fully end-to-end**
+(dataset build -> CQL train -> checkpoint save -> policy backtest, all with no crash) -- the
+"just has to work" milestone, before any real training or the primary (`[H]`) pilot.
+
+**Files**: `src/agents/state_builder.py` (shared observation assembly, primary/secondary
+swappable), `src/agents/rl_dataset.py` (fold -> `d3rlpy.dataset.MDPDataset`, episode-level
+subsampling), `src/agents/cql_trainer.py` (CreditRL's full hyperparameter set -> `CQLConfig`),
+`src/research/rl/backtest_policy.py` (event-driven policy backtest, reusing the AS-benchmark
+fill-simulation pattern), `src/research/rl/train_pilot.py` (the CLI entry point to actually run a
+pilot -- usage in its own docstring).
+
+**Five real bugs found and fixed getting there, each caught by running real data through the
+pipeline rather than assumed correct from the design**:
+1. **d3rlpy import fails entirely**: `ImportError: libstdc++.so.6: version 'CXXABI_1.3.15' not
+   found`. The conda env actually HAS a new-enough libstdc++ (conda-forge's, up to CXXABI 1.3.17)
+   but the dynamic linker finds the older system one first. Fix: run with
+   `LD_LIBRARY_PATH="$CONDA_PREFIX/lib:$LD_LIBRARY_PATH"` set (now documented in
+   `cql_trainer.py`'s own docstring and required in every command below).
+2. **NaN actions**: `bid_offset`/`ask_offset` are NaN whenever a real candidate wasn't quoting
+   that side at a tick (Report 00's own ~76% average two-sided-coverage finding). No valid action
+   to learn from on those ticks -- dropped in `rl_dataset.py`, along with a second, independent
+   NaN source found the same way: `recent_vol` (and its derived `vol_regime`) has a genuine ~1.5%
+   data gap in `2025-12-09_BTC_h06` specifically (same family as Report 01's documented capture
+   gaps, not new corruption).
+3. **Action space misdetected as discrete** (`action_size=3750`!): BTC's dollar-scale price
+   offsets are frequently exact whole numbers (a tick-size artifact), which fooled d3rlpy's
+   "are these actions all integers" auto-detection heuristic. Fixed by passing
+   `action_space=ActionSpace.CONTINUOUS, action_size=2` explicitly to `MDPDataset` rather than
+   relying on auto-detection.
+4. **NaN policy output on the very first training step**: `MinMaxObservationScaler` divides by
+   `(max - min)` with no zero-range guard, and several one-hot calendar columns are structurally
+   constant-zero within any single fold (a 3-day training window only ever spans 3 of 7 `dow`
+   values) -- a genuine `0/0`. Fixed by computing scaler bounds explicitly in `cql_trainer.py`
+   (`_safe_min_max`) with a small epsilon widening any zero-range column, instead of letting
+   d3rlpy auto-fit them.
+5. **Backtest-only bug**: `market_row` (a `pandas.Series` pulled via `.loc[single_index]` from a
+   mixed-dtype frame) silently coerces `hour`/`dow` to float, breaking
+   `one_hot_calendar_features`'s integer indexing. Fixed by explicit `int()` casts before
+   rebuilding the single-row calendar DataFrame in `backtest_policy.py`.
+
+**Known, not-yet-solved performance issue**: the policy backtest calls a full neural-net forward
+pass per real trade (unlike the AS benchmarks' cheap closed-form formula per trade) -- a real BTC
+day has ~500K trades, so a full, uncapped backtest could take hours under today's system load
+(measured load average 203/128 cores). Added `--max-trades` to `train_pilot.py` /
+`run_policy_backtest` for pilot/sanity-check runs only (confirmed working: 200 trades in ~80s).
+**The full 11-fold evaluation will need a batched-prediction optimization pass before it's
+practical** -- not yet designed, flagged here rather than discovered later.
+
+**Also fixed in passing**: `.gitignore` had a real bug (`*.pyoreports/tex/*.pdf` -- two rules
+concatenated onto one line with no newline, meaning `reports/tex/*.pdf` was never actually being
+ignored); fixed, and added `d3rlpy_logs/` (auto-generated per-run training logs/checkpoints).
+
+**Commands for you to run the actual pilots** (per your request to run these yourself):
+```
+LD_LIBRARY_PATH="$CONDA_PREFIX/lib:$LD_LIBRARY_PATH" python3 src/research/rl/train_pilot.py \
+    --agent secondary --fold 5 --n-steps 3000
+
+LD_LIBRARY_PATH="$CONDA_PREFIX/lib:$LD_LIBRARY_PATH" python3 src/research/rl/train_pilot.py \
+    --agent primary --fold 5 --n-steps 3000
+```
+Add `--max-trades 500` (or similar) to either command for a much faster sanity-check backtest
+rather than the full (currently slow) day. Add `--device cuda` to use GPU (GPU was near-full from
+other users' jobs as of this session -- check `nvidia-smi` first).
+
 ## Downstream todo list (matches the dependency graph above)
 
 | Node | Item | Status |

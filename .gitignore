@@ -3,4 +3,6 @@
 data/
 __pycache__/
 *.pyc
-*.pyoreports/tex/*.pdf
+*.pyo
+reports/tex/*.pdf
+d3rlpy_logs/

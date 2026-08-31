@@ -1,0 +1,95 @@
+"""
+Single-fold pilot for the [I] (secondary, handcrafted) or [H] (primary, encoder) RL agent: train
+CQL on one fold's train split, backtest on that same fold's test day(s), print results. This is
+NOT a tuned or final result -- it exists to confirm the mechanics (dataset construction, CQL
+training, policy backtesting) work end-to-end before any hyperparameter search or full 11-fold
+run. Defaults to a small --n-steps rather than the config's full 100,000, since system load can
+make the full budget impractically slow (measured load average 203/128 cores on 2026-08-31 made
+even a 20-step smoke test take ~50s) -- check load before committing to the full budget.
+
+Usage (run from repo root, LD_LIBRARY_PATH required -- see cql_trainer.py's docstring):
+    LD_LIBRARY_PATH="$CONDA_PREFIX/lib:$LD_LIBRARY_PATH" python3 src/research/rl/train_pilot.py \\
+        --agent secondary --fold 5 --n-steps 3000
+
+    LD_LIBRARY_PATH="$CONDA_PREFIX/lib:$LD_LIBRARY_PATH" python3 src/research/rl/train_pilot.py \\
+        --agent primary --fold 5 --n-steps 3000
+"""
+
+import argparse
+import sys
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent.parent.parent
+sys.path.insert(0, str(REPO))
+
+import pandas as pd
+
+from src.agents.rl_dataset import build_mdp_dataset
+from src.agents.cql_trainer import build_cql_config
+from src.research.rl.backtest_policy import run_policy_backtest
+
+MANIFEST = REPO / 'data' / 'processed' / 'rolling_fold_manifest.parquet'
+CHECKPOINT_DIR = REPO / 'experiments'
+
+
+def log(msg):
+    print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument('--agent', choices=['primary', 'secondary'], required=True)
+    p.add_argument('--fold', type=int, required=True, help='fold_id, e.g. 5 (first HP-validation fold)')
+    p.add_argument('--n-steps', type=int, default=3000, help='CQL gradient steps (default: small, pilot-only)')
+    p.add_argument('--max-files', type=int, default=40, help='cap on (coin,date,hour) files loaded per split')
+    p.add_argument('--max-trades', type=int, default=None,
+                    help='cap on trades processed per backtest day (pilot/sanity-check use -- '
+                         'each trade is a full policy forward pass, ~500K trades/day otherwise)')
+    p.add_argument('--device', default='cpu')
+    args = p.parse_args()
+
+    encoder, get_size_scaler = None, None
+    if args.agent == 'primary':
+        from src.agents.encoder_bridge import load_encoder, get_size_scaler as gss
+        ckpt = REPO / 'experiments' / '20260829_141510_lob_encoder_pretrain' / 'encoder_best.pt'
+        encoder = load_encoder(ckpt, device=args.device)
+        get_size_scaler = gss
+        log(f"encoder loaded from {ckpt}")
+
+    log(f"building train dataset (fold {args.fold}, {args.agent}, max_files={args.max_files})")
+    train_ds = build_mdp_dataset(args.fold, 'train', args.agent, max_files=args.max_files,
+                                  encoder=encoder, get_size_scaler=get_size_scaler, device=args.device)
+    log(f"train dataset: {train_ds.transition_count:,} transitions across "
+        f"{len(train_ds.episodes)} episodes, obs dim {train_ds.episodes[0].observations.shape[1]}")
+
+    cql = build_cql_config(dataset=train_ds).create(device=(args.device if args.device != 'cpu' else False))
+    cql.build_with_dataset(train_ds)
+    log(f"training CQL for {args.n_steps} steps")
+    t0 = time.time()
+    cql.fit(train_ds, n_steps=args.n_steps, n_steps_per_epoch=max(args.n_steps // 10, 1),
+            show_progress=False)
+    log(f"training done in {time.time() - t0:.1f}s")
+
+    out_dir = CHECKPOINT_DIR / f"{time.strftime('%Y%m%d_%H%M%S')}_rl_pilot_{args.agent}_fold{args.fold}"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cql.save(str(out_dir / 'policy.d3'))
+    log(f"checkpoint saved to {out_dir / 'policy.d3'}")
+
+    manifest = pd.read_parquet(MANIFEST)
+    test_rows = manifest[(manifest['fold_id'] == args.fold) & (manifest['split'] == 'test')]
+    test_days = sorted(test_rows[['coin', 'date']].drop_duplicates().itertuples(index=False))
+
+    for coin, date in test_days:
+        kwargs = dict(encoder=encoder, size_mean=None, size_std=None, device=args.device,
+                       max_trades=args.max_trades)
+        if args.agent == 'primary':
+            size_mean, size_std = get_size_scaler(coin)
+            kwargs.update(size_mean=size_mean, size_std=size_std)
+        result = run_policy_backtest(cql, date, coin, args.agent, **kwargs)
+        log(f"  backtest {coin} {date}: equity=${result['final_equity']:.2f}, "
+            f"fills={result['n_fills']}, final_inv={result['final_inventory']:.4f}")
+
+
+if __name__ == '__main__':
+    main()

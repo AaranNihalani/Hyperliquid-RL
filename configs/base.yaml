@@ -76,7 +76,24 @@ agent:
   batch_size: 256
   gamma: 0.999             # matches CreditRL's validation-tuned value (Report 02 Section 6.1)
   n_steps: 1              # TD steps
-  cql_alpha: 5.0          # CQL conservatism weight
+  cql_alpha: 5.0          # CQL conservatism weight (CreditRL's "conservative_weight")
+  # Remaining settings below are d3rlpy-specific CQL knobs CreditRL also sets away from its
+  # library defaults (their Appendix B.1, Table 4) but this config didn't carry until [H]/[I]'s
+  # actual training code needed them -- adopted exactly, same "reuse CreditRL directly" logic
+  # already applied to every other CQL hyperparameter above.
+  n_critics: 2             # twin critics, as in the original SAC paper CQL is built on
+  dropout_rate: 0.2
+  action_scaler: min_max   # d3rlpy scaler name, applied to (bid_offset, ask_offset)
+  scaler: min_max          # d3rlpy scaler name, applied to observations
+  reward_scaler: min_max   # d3rlpy scaler name, applied to the reward column
+  n_action_samples: 10     # actions sampled per state for the CQL log-sum-exp regularization term
+  alpha_threshold: 10      # Lagrangian dual threshold (kappa) for the auto-tuned conservatism weight
+  initial_alpha: 1.0       # starting value for the auto-tuned conservatism weight
+  weight_decay: 1.0e-4
+  use_batch_norm: false
+  # NOT adopted from CreditRL: n_epochs=20 (this project uses training.n_steps=100_000 gradient
+  # steps instead, since the per-fold dataset is orders of magnitude larger than CreditRL's);
+  # q_func_factory='mean' (d3rlpy's own default already, nothing to override).
   reward_dampening_eta: 0.99   # AMM-ORL's own reported experimental value (their eta, dampens
                                 # holding PnL: DP_t = HP_t - max(0, eta*HP_t)) -- not to be
                                 # confused with the AS benchmark's risk-aversion eta (Report 02
