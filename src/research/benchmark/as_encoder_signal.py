@@ -115,7 +115,9 @@ def fit_signal_probe(encoder, coin, device='cpu'):
 
 def run_backtest_with_signal(date, coin, A, K, ETA, lot_size, signal_series, kappa):
     """Event-driven backtest, identical structure to as_benchmark_pilot.py's run_as_backtest,
-    with the reservation price additionally skewed by kappa * signal at each trade."""
+    with the reservation price additionally skewed by kappa * signal * (spread/2) at each trade
+    -- scaled to the model's own spread so kappa stays an interpretable, bounded fraction of a
+    half-spread rather than a raw multiple of day-level volatility."""
     next_date = (pd.Timestamp(date) + pd.Timedelta(days=1)).strftime('%Y-%m-%d')
     frames = [read_trades(str(TRADES), date=date, coins=[coin])]
     try:
@@ -140,8 +142,17 @@ def run_backtest_with_signal(date, coin, A, K, ETA, lot_size, signal_series, kap
         time_left_frac = max((day_end - t).total_seconds(), 0) / 86400.0
         signal = signal_series.asof(t)
         signal = 0.0 if pd.isna(signal) else signal
-        r = mid - q * ETA * (day_sigma ** 2) * time_left_frac + kappa * signal * day_sigma
         spread = ETA * (day_sigma ** 2) * time_left_frac + (2 / ETA) * np.log(1 + ETA / K)
+        # Skew scaled by the model's own spread, not raw day_sigma: the inventory term above is
+        # scaled by ETA (calibrated so the model's spread matches real market-maker spreads),
+        # which keeps it sane despite day_sigma being a large absolute-dollar number (~$2,758 for
+        # BTC). kappa*signal*day_sigma skipped that scaling entirely, making the skew ~37,500x
+        # (~1/ETA) too large relative to the spread it was being added to -- confirmed by the
+        # first real run producing -$2.6M-$11.9M equity and 400k+ fills/day from a reservation
+        # price knocked completely outside any realistic range. kappa is now interpretable as
+        # "fraction of a half-spread to skew for a maximum-confidence signal" (kappa=1 -> full
+        # half-spread skew), bounded to the same scale as the model's own quotes.
+        r = mid - q * ETA * (day_sigma ** 2) * time_left_frac + kappa * signal * (spread / 2)
         bid, ask = r - spread / 2, r + spread / 2
         if px <= bid:
             q += lot_size; cash -= bid * lot_size; n_buy += 1
@@ -172,6 +183,12 @@ if __name__ == '__main__':
             embs = per_second_embeddings(encoder, date, coin, size_mean, size_std, device=device)
             signal_vals = 2 * probe.predict_proba(np.stack(embs.to_numpy()))[:, 1] - 1  # -> [-1, 1]
             signal_series = pd.Series(signal_vals, index=embs.index).sort_index()
+            # per_second_embeddings' index comes from pd.to_datetime on the LOB snapshot file's
+            # own tick_time column, which this pandas version resolves to datetime64[us]; trades'
+            # own 'time' column (read_trades) is datetime64[ns]. Series.asof() below refuses to
+            # compare across these two units ("Cannot losslessly convert units") rather than
+            # silently coercing -- normalize once here rather than at every asof() call.
+            signal_series.index = signal_series.index.as_unit('ns')
 
             for kappa in KAPPA_SWEEP:
                 bt = run_backtest_with_signal(date, coin, p['A'], p['K'], p['ETA'], p['LOT_SIZE'],

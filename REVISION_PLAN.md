@@ -341,6 +341,10 @@ confirmation to get a first baseline result before iterating further, not new gu
 | `episode_build_full_v3` | Same rebuild, with the crash fixed | [C] | ✅ **Done** (15:21:44, 3,678,172,280 rows / 1,368 files — identical to v1/v2's numbers) |
 | `lob_remaining_days` | 1s LOB build, 8 gap-closing days for `[H]` (2025-12-08/09/10/11/12/15/16/29) | [H] | ✅ **Done** (24/24 pairs, ~14:26) |
 | (bare background, not tmux) | `as_vs_real_mm_spread.py` / `as_quotes_vs_market.py` regen — fixing the `vs.\ ` title bug found in the audit | Figs. 14/15 | ✅ **Done** (~13:55/13:58, visually confirmed clean in recompiled Report 02) |
+| `as_encoder_signal` (attempt 1, bare background) | `[P]`'s actual backtest, first attempt | [P] | 🔴 **Crashed** — CUDA OOM on a shared GPU, unbatched forward pass |
+| `as_encoder_signal` (attempt 2, tmux, log `as_encoder_signal.log`) | `[P]`'s backtest, second attempt (batched + CPU) | [P] | 🔴 **Crashed overnight** — pandas datetime-unit mismatch in `.asof()`, see `[P]` section below |
+| `as_encoder_signal` (attempt 3, tmux, log `as_encoder_signal_v2.log`) | `[P]`'s backtest, third attempt (unit fix added) | [P] | 🔴 **Ran to completion but output was wrong** — signal-skew scaling bug, see `[P]` section below |
+| `as_encoder_signal` (attempt 4, tmux, log `as_encoder_signal_v3.log`) | `[P]`'s backtest, fourth attempt (scaling fix added) | [P] | 🟡 **Running** (started 2026-08-31 13:48) |
 
 **`episode_build_full_v2` crashed with a real bug, not an infrastructure issue.** The new
 `recent_intensity` feature (added earlier this session) does `set_index('minute')` on
@@ -506,7 +510,7 @@ directly against `data/processed/rolling_fold_manifest.parquet`; the real folds 
 itself — 08/09/10/11/12/15/16/29 — was independently checked against the manifest and was already
 correct; only the fold-label prose describing *why* those 8 days matter needed fixing.)*
 
-## [P] Encoder-as-standalone benchmark — script drafted, blocked on the new LOB data
+## [P] Encoder-as-standalone benchmark — script drafted, running (2026-08-31)
 
 Built `src/research/benchmark/as_encoder_signal.py`: skews the existing finite-horizon AS model's
 reservation price by `kappa * signal * sigma`, where `signal` is a small logistic-regression
@@ -519,8 +523,8 @@ variant already in Report 02 §8, sweeps `kappa` over [0, 0.5, 1, 2] (0 reproduc
 exactly, as a sanity check). Event-driven (recomputes on every real trade, matching every other
 AS variant), not tied to the RL episode's 70ms ticks -- a simple as-of lookup against the most
 recent 1-second embedding, not the `[R]` broadcast logic (a different problem for a fixed-rate
-consumer). Verified the module imports and loads cleanly; cannot run the actual backtest until
-the new LOB days (`lob_p_days` tmux, in progress) finish.
+consumer). All data now exists (both LOB builds finished 2026-08-30) and the module imports and
+loads cleanly.
 
 Evaluates on the real final-evaluation fold days for every coin — 2025-12-18, 19, 22, 23, 26, 29
 — matching how the finite/infinite AS variants already evaluate (6 shared test days per coin).
@@ -528,6 +532,55 @@ Evaluates on the real final-evaluation fold days for every coin — 2025-12-18, 
 including 2025-12-17, which is actually a hyperparameter-validation-fold day, not final-eval — a
 symptom of the same fold-numbering bug. Fixed to loop over the correct shared 6-day set for all
 three coins.)*
+
+**Two real bugs found and fixed getting the actual backtest to run (2026-08-31), both caught by
+letting it crash and root-causing rather than guessing:**
+1. **CUDA out-of-memory on the first attempt.** `fit_signal_probe` built one giant unbatched
+   forward-pass batch (all ~86,400 windows of a full day at once) instead of chunking like
+   `per_second_embeddings` already does. This GPU is shared with other users' jobs (already
+   ~21GB/23.5GB in use at the time), so the single 2.88GiB allocation attempt failed immediately.
+   Fixed by batching in chunks of 512 (matching `encoder_bridge.py`'s own pattern), and separately
+   switched this script's device to CPU outright -- the workload is inference through a
+   106K-parameter encoder, not training, confirmed fast enough on CPU already (~11s per day-coin
+   in `encoder_bridge.py`'s own benchmark), and this avoids contending with other users' GPU
+   memory on a shared box entirely rather than just reducing this script's own footprint.
+2. **`ValueError: Cannot losslessly convert units` on the second attempt** (overnight run, crashed
+   on the very first `run_backtest_with_signal` call). Root-caused precisely rather than patched
+   blindly: `read_trades`'s own `time` column is `datetime64[ns]`, but `pd.date_range(...)` on
+   this pandas version resolves to `datetime64[us]` by default, so the `signal_series`'s index
+   (built from `per_second_embeddings`' `tick_time`-derived index) ended up `[us]` while the
+   trades being backtested are `[ns]`. `pandas.Series.asof()` refuses to compare across those two
+   units rather than silently coercing. Reproduced the exact crash in an isolated 5-line repro
+   first to confirm the diagnosis, then fixed by normalizing `signal_series.index.as_unit('ns')`
+   once, right after construction, rather than at every `.asof()` call.
+
+Relaunched a third time (2026-08-31, tmux session `as_encoder_signal`, log at
+`/tmp/as_encoder_signal_v2.log`) with both fixes in place. This run didn't crash, but its own
+*output* was the real problem: `kappa=0.5-2` produced equity of -\$2.6M to -\$11.9M and 400k+
+fills/day (vs. `kappa=0`'s sane -\$103.70/242 fills), caught by reading the actual numbers rather
+than just confirming no exception was thrown.
+
+**Third bug, a design/scaling error rather than a crash.** `r = mid - q*ETA*sigma^2*time_left_frac
++ kappa*signal*sigma` -- the inventory term is scaled by `ETA` (~2.666e-5 for BTC), which is *why*
+it stays sane despite `sigma` (day_sigma, absolute dollars, ~\$2,758) being large: `ETA` was
+numerically calibrated so the model's average spread matches real market-maker spreads (Report 02
+§8.2). The new signal term copied the "multiply by sigma" pattern by analogy but dropped the `ETA`
+scaling entirely, making it ~1/ETA (~37,500x) too large relative to the ~\$60-100 spread it was
+being added to -- pushing quotes completely outside any realistic range and causing the backtest
+to trade against nearly every trade all day. This was never sanity-checked against real magnitudes
+when the formula was first written (only that `kappa=0` reproduces the baseline exactly, a
+mechanism check, not a magnitude check), and it doesn't throw an exception, so the crash-driven
+"run it, read the traceback, fix" workflow that caught the first two bugs had no way to surface it.
+
+**Fixed**: skew scaled by the model's own spread instead of raw `sigma` --
+`kappa*signal*(spread/2)` -- making `kappa` an interpretable, bounded "fraction of a half-spread to
+skew for a maximum-confidence signal" (kappa=1 = full half-spread skew for signal=+-1). Hand-
+verified the new magnitude before relaunching: BTC's spread ranges ~\$13-\$216 across the day, so
+at `kappa=2` (the sweep's max) the skew tops out at the full spread itself -- comparable to the
+model's own quotes, not orders of magnitude beyond them.
+
+Relaunched a fourth time (2026-08-31, tmux session `as_encoder_signal`, log at
+`/tmp/as_encoder_signal_v3.log`) with the corrected formula; running on CPU, not yet finished.
 
 ## Full 4-report audit — 2026-08-30
 
@@ -624,7 +677,7 @@ in config; fixed both the code and the text to agree.
 | F | Rewrite Report 02 §2/§3/§6.2 (Episode Definition, Rolling Window, Split) | ✅ **Done** — plus a full 4-report continuity pass. Awaiting your review. |
 | G | Calendar feature: one-hot hour/day-of-week + intensity feature | ✅ **Done** — `src/agents/features.py` verified; the *ablation* half is still blocked on `[H]` existing |
 | R | Resolution bridge (encoder embedding, 1s refresh / 70ms hold) | ✅ **Done, verified** — data-coverage gap fully closed, all 19 days × 3 coins confirmed |
-| P | Encoder-as-standalone benchmark | 🟢 **Actionable now** — script done, all data built (`lob_p_days` + `lob_remaining_days` both finished); backtest just hasn't been run yet |
+| P | Encoder-as-standalone benchmark | 🟡 **Running (attempt 4)** — three real bugs found and fixed (CUDA OOM on a shared GPU, a pandas datetime-unit mismatch, and a signal-skew scaling error ~37,500x too large), relaunched on CPU 2026-08-31, results not in yet |
 | H | RL training — primary (CQL + encoder) | 🔴 **Blocked** — data-coverage gap fully closed (all 19 days × 3 coins confirmed via `has_1s_lob()`); only remaining blocker is the training code itself, not yet built |
 | I | RL training — secondary (handcrafted-feature benchmark) | Blocked on G's ablation design (feature itself is ready) |
 | J | Rolling walk-forward evaluation vs. AS benchmark (finite + infinite + encoder-standalone) | Blocked on H, I, P |
