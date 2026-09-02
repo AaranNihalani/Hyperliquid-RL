@@ -121,6 +121,11 @@ def process_day_coin(date, coin, tick_ms=None, hour_range=None):
     except ValueError:
         pass
     trades = pd.concat(trade_frames, ignore_index=True)
+    # Confirmed real duplicate trade records (0.14% of a day's rows in a spot-check, clustered in
+    # a ~25s window, present even reading a single day's own file alone -- not a day-boundary
+    # concat artifact) inflate signed_notional/inventory when double-counted through the
+    # cumulative sum below. Exact-match dedup on the fields that jointly identify a real fill.
+    trades = trades.drop_duplicates(subset=['time', 'px', 'sz', 'side0_oid', 'side1_oid'])
     trades = trades[(trades['time'] >= day_start) & (trades['time'] < day_end)]
     trades = trades.sort_values('time', kind='mergesort').reset_index(drop=True)
 

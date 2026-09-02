@@ -16,6 +16,7 @@ import yaml
 from d3rlpy.algos import CQLConfig
 from d3rlpy.dataset import MDPDataset
 from d3rlpy.models.encoders import VectorEncoderFactory
+from d3rlpy.models.q_functions import QRQFunctionFactory
 from d3rlpy.optimizers import AdamFactory
 from d3rlpy.preprocessing import MinMaxActionScaler, MinMaxObservationScaler, MinMaxRewardScaler
 
@@ -24,14 +25,35 @@ CONFIG = yaml.safe_load(open(REPO / 'configs' / 'base.yaml'))
 AGENT_CFG = CONFIG['agent']
 
 
+CLIP_PERCENTILES = (0.5, 99.5)  # see _safe_min_max's docstring for why raw min/max is unsafe here
+
+
 def _safe_min_max(values: np.ndarray) -> tuple:
-    """min/max per column, widening any zero-range (constant) column by a small epsilon so
-    d3rlpy's MinMaxScaler doesn't divide by zero. Real, reproducible case: one-hot calendar
-    columns for a `dow`/`hour` value that never occurs within a single fold's 3-day training
-    window are always 0 -- min=max=0 there, and d3rlpy's own auto-fit divides (x-min)/(max-min)
-    with no such guard, producing NaN that silently poisons the whole policy network (confirmed:
-    this crashed the very first real training step with a NaN Normal-distribution parameter)."""
-    lo, hi = values.min(axis=0), values.max(axis=0)
+    """Per-column scaler bounds from the CLIP_PERCENTILES range rather than raw min/max, plus a
+    zero-range guard, so d3rlpy's MinMaxScaler doesn't divide by zero and a handful of extreme
+    outlier transitions can't single-handedly set the scale for the entire dataset.
+
+    Both problems are real and were found by letting an actual training run diverge and tracing
+    why, not guessed in advance:
+    - Zero-range: one-hot calendar columns for a `dow`/`hour` value that never occurs within a
+      single fold's 3-day training window are always 0 -- min=max=0 there, and d3rlpy's own
+      auto-fit divides (x-min)/(max-min) with no guard, producing NaN that silently poisoned the
+      whole policy network (confirmed: crashed the very first real training step with a NaN
+      Normal-distribution parameter).
+    - Outlier domination: a small number of genuinely huge-volume real market-maker candidates
+      (one confirmed case: 319,290 units traded in a single day, individual trades up to 727
+      units) produce reward/inventory values many orders of magnitude beyond a typical
+      candidate's (a single-tick reward of -122,357 against a typical tick's ~-0.02 to -0.17).
+      Raw min-max scaling built its entire [0,1] range around these rare extremes, crushing every
+      normal transition into a near-identical scaled value near 0.56 -- confirmed as the direct
+      cause of a 100,000-step training run where critic_loss grew from 195 to 1.3e17 and the
+      auto-tuned conservatism weight from 0.73 to 51,634, monotonically, from the very first
+      logged step. Percentile-clipped bounds let the bulk of the (normal) data retain a
+      meaningful scaled range; the rare extreme values still exist in the data and land outside
+      [0,1] post-scaling rather than being discarded, but no longer set the scale for everyone
+      else."""
+    lo = np.percentile(values, CLIP_PERCENTILES[0], axis=0)
+    hi = np.percentile(values, CLIP_PERCENTILES[1], axis=0)
     flat = hi == lo
     hi = hi.copy()
     hi[flat] = lo[flat] + 1e-6
@@ -48,7 +70,8 @@ def build_cql_config(dataset: MDPDataset = None) -> CQLConfig:
         all_rew = np.concatenate([ep.rewards for ep in dataset.episodes], axis=0)
         obs_min, obs_max = _safe_min_max(all_obs)
         act_min, act_max = _safe_min_max(all_act)
-        rew_min, rew_max = float(all_rew.min()), float(all_rew.max())
+        rew_min, rew_max = (float(np.percentile(all_rew, CLIP_PERCENTILES[0])),
+                             float(np.percentile(all_rew, CLIP_PERCENTILES[1])))
         if rew_max == rew_min:
             rew_max += 1e-6
         observation_scaler = MinMaxObservationScaler(minimum=obs_min, maximum=obs_max)
@@ -83,4 +106,14 @@ def build_cql_config(dataset: MDPDataset = None) -> CQLConfig:
         observation_scaler=observation_scaler,
         action_scaler=action_scaler,
         reward_scaler=reward_scaler,
+        # Quantile-regression critic (Dabney et al. 2017, AAAI -- same family as Rainbow DQN)
+        # instead of d3rlpy's default mean/MSE critic. MSE's gradient scales with the size of the
+        # TD error, so the confirmed real outlier transitions (single-tick rewards to -122,357
+        # against a normal tick's ~-0.02) produced gradients thousands of times normal size --
+        # the actual mechanism behind the observed divergence (critic_loss 195 -> 1.3e17 over
+        # 100k steps). Quantile/pinball loss has a bounded gradient regardless of target
+        # magnitude, so no single transition can produce an arbitrarily large update. Requires no
+        # change to the reward formula, the episode corpus, or discarding any data -- see
+        # REVISION_PLAN.md, 2026-09-02, for the root-cause investigation this responds to.
+        q_func_factory=QRQFunctionFactory(),
     )

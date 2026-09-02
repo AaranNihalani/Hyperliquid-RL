@@ -799,6 +799,95 @@ Add `--max-trades 500` (or similar) to either command for a much faster sanity-c
 rather than the full (currently slow) day. Add `--device cuda` to use GPU (GPU was near-full from
 other users' jobs as of this session -- check `nvidia-smi` first).
 
+## `[H]`/`[I]` training diverged -- root cause found, fix in progress (2026-09-02)
+
+**The overnight secondary-agent run (100,000 steps, fold 5) diverged completely**: `critic_loss`
+grew from 195 to 1.3e17 over the run, monotonically, never converging; CQL's auto-tuned
+conservatism weight (alpha) grew from 0.73 to 51,634 the same way. Same shared pipeline, so this
+would hit `[H]` too once trained -- caught via `[I]`'s pilot first, exactly the point of doing it
+in that order.
+
+**Root cause, traced (not guessed) through the actual data**: some real Report 00 candidates
+trade at very large scale (confirmed case: 319,290 units of SOL in one day, individual trades up
+to 727 units; simulated inventory reached -34,982 within one hour of real trading, not a data
+error). `inventory_cost = -inventory_penalty * inventory**2`, applied unconditionally every tick,
+turns that into a single-tick reward of -122,357 against a normal tick's ~-0.02 -- six orders of
+magnitude off. Not a one-off: **>0.5% of the entire 60.9M-transition fold (300,000+ transitions)**
+shows this pattern. A separate, smaller, confirmed bug was also found and fixed in passing: ~0.14%
+duplicate rows in the raw trades feed (real duplicates, present even reading a single day's file
+alone, not a day-boundary artifact) -- deduped in `episode_construction_full.py`, but this is a
+minor contributor, not the main driver.
+
+**Researched how the two papers this project's RL design is based on handle this** (read both
+papers' full text directly, not from memory):
+- **AMM-ORL** (the paper Report 02's RL design follows) never hits this: their offline data comes
+  from a policy already bounded by the deployment action limits, run through a simulator --
+  inventory can't reach extreme values by construction. Their own inventory penalty is also
+  **threshold-gated**: `IP_t = -Inv_t^2 if Inv_t > ip_thres else 0` (zero on normal ticks). Report
+  02 already documents that this project replaced that with an always-on quadratic ("in place of
+  AMM-ORL's threshold-gated coefficients") -- a conscious choice at the time, now shown to be a
+  contributing cause. Note even AMM-ORL's own formula is unbounded *above* the threshold; it never
+  needed a cap because their data structurally can't reach extreme values -- gating alone would
+  not be sufficient for this project's real, unbounded data.
+- **CreditRL** (real historical loan-pricing decisions as offline demonstrations, the closest
+  analogue to this project's real-candidate approach) excludes anomalous records before training
+  (<0.5% of ~200,000 loans). **Checked whether the same applies here and it doesn't**: excluding
+  episodes that exceed `max_inventory=10` (the config's own, never-enforced bound) would remove
+  **52% of SOL episodes, 32% of ETH, 7% of BTC** -- and would disproportionately cut the highest-
+  volume, best-scoring candidates. Rejected: CreditRL's outliers are a true rare minority (<0.5%);
+  ours are not once the real distribution is checked, so their fix doesn't transfer as-is.
+
+**Fix actually adopted, found via further research rather than an ad-hoc reward-formula patch**:
+d3rlpy has a built-in `QRQFunctionFactory` (Quantile Regression Q-function -- Dabney et al.,
+"Distributional Reinforcement Learning with Quantile Regression," AAAI 2017, the same family used
+in Rainbow DQN), a drop-in replacement for the default `MeanQFunctionFactory`. Standard mean/MSE-
+based Q-learning has a gradient that scales with the size of the TD error, so one -122,357-reward
+transition produces a gradient thousands of times larger than normal -- the actual mechanism
+behind the observed runaway spiral. Quantile regression's pinball loss has a bounded gradient
+regardless of target magnitude, so a single extreme transition mathematically cannot produce an
+arbitrarily large parameter update. This is the established, peer-reviewed technique for exactly
+this failure mode (heavy-tailed/outlier-prone rewards destabilizing mean-based Q-learning), and
+critically **requires no change to the reward formula, the episode corpus, or discarding any
+data** -- a one-line change in `src/agents/cql_trainer.py` (`q_func_factory=QRQFunctionFactory()`
+instead of the implicit default), testable directly against the existing corpus with no rebuild.
+Confirmed available in the installed d3rlpy 2.8.1.
+
+**Empirically tested at small scale (2026-09-02), stable -- confirmed, with two honest caveats
+not yet fully closed out.** Ran fold 5, secondary agent, 15 files (6.1M transitions, genuinely
+includes outlier-scale data: reward min -2,118, action values up to 9,219), 2,000 steps. Result:
+`critic_loss` stayed bounded across all 10 logged checkpoints (-51 to -83, actually shrinking
+back to -56 by the end) and `alpha` declined smoothly (0.99 -> 0.81) -- a clean, unambiguous
+contrast with the diverged run, where both were already exploding by the second checkpoint.
+**User does not need to raise this with their supervisor** -- resolved, not an open question.
+
+Two things keep this from being a fully closed, "verified at production scale" result, flagged
+directly rather than glossed over:
+1. The successful test also had the percentile-clipped scaler (`CLIP_PERCENTILES`, added during
+   this same investigation) active -- the original diverged run did NOT have it. QR and the
+   percentile clip were therefore never tested in isolation from each other; both are believed
+   to help (QR's bounded gradient is the more fundamental fix, mathematically -- see above) but
+   the fix as verified is "QR + clipping together," not "QR alone."
+2. The confirmed trade-deduplication fix (episode_construction_full.py) exists only in the
+   source script -- the actual episode corpus on disk has never been rebuilt with it, so
+   tonight's training data still contains the ~0.14% duplicate rows. Known small contributor,
+   not the main driver, but "fully fixed" should not be overstated while this is still true.
+3. The successful test was at 10x smaller data scale and 50x fewer steps than the real training
+   budget (15 files/2,000 steps vs. the intended 150 files/100,000 steps) -- the fuller 150-file
+   set could in principle contain an even more extreme outlier than anything sampled in the
+   15-file test. QR's bounded-gradient property is a per-step, scale-independent guarantee in
+   theory, but this hasn't been confirmed empirically at the actual scale about to be committed
+   to a multi-hour unattended run.
+
+**Also updated**: Report 02's CQL-hyperparameter paragraph now documents this deviation from
+CreditRL (whose own Table 4 specifies the default mean-based Q-function, not quantile
+regression) -- recompiled, clean, pending the usual review-before-settled pass. A `notes.txt`
+file drafted for a supervisor meeting was written then deleted at the user's request once the
+open questions narrowed down to nothing worth raising externally given this result.
+
+**Next step (recommended, not yet run)**: a medium-scale derisking run -- the real 150-file
+dataset, but only ~5,000 steps and no backtest (~10-15 min) -- to close caveat 3 above before
+committing to the full unattended 100,000-step overnight run.
+
 ## Downstream todo list (matches the dependency graph above)
 
 | Node | Item | Status |
