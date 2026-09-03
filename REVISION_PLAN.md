@@ -888,6 +888,73 @@ open questions narrowed down to nothing worth raising externally given this resu
 dataset, but only ~5,000 steps and no backtest (~10-15 min) -- to close caveat 3 above before
 committing to the full unattended 100,000-step overnight run.
 
+## Full-scale run diverged again (2026-09-02 overnight) -- root cause fully resolved (2026-09-03)
+
+The overnight run (QR critic + percentile-clipped scaling, full 150 files, 100,000 steps) was
+launched despite the recommended derisking step being skipped for time. **It diverged again**,
+less catastrophically than the first time but still clearly: `critic_loss` grew from 99,871
+(step 40k) to 18,513,318 (step 100k), roughly doubling every epoch; `alpha` stayed bounded
+(0.29-0.42, vs. the first run's explosion to 51,634) confirming QR helped, but wasn't
+sufficient alone. The resulting backtest confirmed a broken policy: final inventory of 449.6
+BTC / 2,664.8 ETH / 39,398 SOL, completely degenerate unhedged positions.
+
+**Diagnosis**: the 2,000-step/15-file test that looked stable beforehand never actually
+contained the real worst-case outlier (its worst reward was -2,118; the dataset's real worst
+case is -122,357) -- it looked stable because it never got stress-tested, not because the fix
+was sufficient. QR bounds the gradient per step, which prevents one catastrophic jump, but
+doesn't shrink the actual dynamic range the critic has to represent; with rewards spanning six
+orders of magnitude, even bounded updates can accumulate a steady drift over 100,000 steps.
+
+**User's supervisor's notes, incorporated directly** (received during this investigation):
+"rescale to common reference range - inventory", "diagnose explosion root cause fully - scale
+and reinject on output", "RobustScaler", "underflow - check potential". Combined with further
+analysis (including catching a real flaw in the first version of this fix before it was
+implemented -- see below), this produced the final, verified methodology:
+
+1. **`inventory_cost` normalized per-coin** (IQR of real |inventory|, `INVENTORY_SCALE` in
+   `episode_construction_full.py`) -- a pure artificial regularizer with no real-dollar meaning
+   to preserve, so normalizing it to a common reference is a correctness improvement.
+2. **An initial version of this same idea, dividing `holding_pnl` by the same per-coin scale,
+   was proposed and then rejected before implementation** -- caught when the user asked "are you
+   sure this won't make things worse," which prompted re-checking rather than assuming. BTC's
+   scale (0.217) is less than 1, so dividing by it *amplifies* rather than shrinks values;
+   applied to `holding_pnl` (genuine dollar PnL, added directly to `trading_pnl` in the same
+   sum), this would have distorted normal-case reward composition asymmetrically across coins,
+   not just bounded the outlier tail. Division is fine for `inventory_cost` specifically (a pure
+   regularizer where "recognizing a position as unusually large for that coin" is a correct
+   property) but wrong for genuine PnL terms.
+3. **`trading_pnl` and `holding_pnl` winsorized instead** -- capped at each coin's own 99.9th
+   percentile of real *nonzero* magnitude (nonzero-restricted because both are exactly zero on
+   most ticks, so a naive percentile would be 0 and clip away every real fill). Capping is a
+   no-op below the threshold, so it cannot alter reward for the >99.9% of normal transitions,
+   only bound the rare extreme tail -- the same technique CreditRL uses for its own real-world
+   outliers, applied as a cap rather than an exclusion so no candidate is discarded.
+4. **Robust (median/IQR) scaling** at the CQL preprocessing layer (`cql_trainer.py`,
+   `_robust_bounds`, replacing the earlier percentile-clip `_safe_min_max`) and the **QR
+   quantile-regression critic** (kept from before) remain as complementary, second/third layers
+   of defense for whatever spread remains after the reward-formula fixes above.
+5. **Underflow guards** throughout (`INVENTORY_SCALE_FLOOR`, `UNDERFLOW_FLOOR`).
+
+**Verified against real data before declaring this done** (not just theorized): recomputed the
+full fold-5 reward distribution with the fix applied. Worst-case single-tick reward: -122,707
+(original) -> -45,556 (inventory-cost fix alone, full dataset) -> **-2,734 (dataset-wide, full
+combined fix)** / **-714.88 (the specific worst episode, confirmed via the actual
+`process_day_coin` production code path, not a standalone reconstruction)** -- a 99%+ reduction
+with a hard, provable ceiling rather than a merely less-likely extreme. The percentile profile
+(p0.1 through p99) is unaffected by the winsorization step, as expected, since capping only
+touches the extreme tail.
+
+**Report 02 updated** (reward-formula paragraph, Section~\ref{sec:state}) to describe both
+adjustments and why AMM-ORL's own asymmetric holding-PnL dampening doesn't already cover this
+(it only bounds favourable surprises, not adverse ones) -- recompiled, clean.
+
+**Status**: implementation complete, verified numerically against real data via both a
+standalone check and the actual production code path. **Not yet verified via an actual training
+run** -- the corpus needs a rebuild (episode_construction_full.py's reward formula changed) and
+then a real training run to confirm this actually stabilizes CQL in practice, not just that the
+input data is now bounded. Given the derisking step was skipped once already and that directly
+preceded the second divergence, do not skip it again.
+
 ## Downstream todo list (matches the dependency graph above)
 
 | Node | Item | Status |

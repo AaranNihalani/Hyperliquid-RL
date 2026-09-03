@@ -72,6 +72,34 @@ VOL_CUTS = {  # tercile cuts, hourly realized volatility, from Report 01 Section
     'ETH': (0.00365, 0.00600),
     'SOL': (0.00433, 0.00660),
 }
+INVENTORY_SCALE = {  # per-coin IQR of |inventory| across fold 5's real candidate data (measured
+    # 2026-09-03 from data/processed/episodes/*, all ticks pooled) -- used to normalize inventory
+    # before the quadratic inventory_cost penalty below, not the raw median (which sits too close
+    # to zero to be a meaningful "typical scale" for a variable that spends most ticks near-flat).
+    # Root cause this addresses: some real candidates trade at genuinely large scale (one
+    # confirmed case: 34,982 units of SOL inventory within one hour), and BTC/ETH/SOL's typical
+    # position sizes differ by ~2 orders of magnitude to begin with, so an unnormalized quadratic
+    # penalty on raw units let a small number of transitions dominate CQL training by 6+ orders
+    # of magnitude over normal ticks -- see REVISION_PLAN.md, 2026-09-02/03.
+    'BTC': 0.216753, 'ETH': 5.195773, 'SOL': 39.675122,
+}
+INVENTORY_SCALE_FLOOR = 1e-6  # underflow guard: if ever computed as ~0 for a coin, don't divide by it
+
+# trading_pnl and holding_pnl are genuine realized/mark-to-market dollar PnL (unlike
+# inventory_cost, a pure artificial regularizer) -- they must stay in real dollars to remain
+# interpretable and mutually consistent with each other in the reward sum, so they are
+# winsorized (capped) rather than rescaled: capping is a no-op below the threshold, so it
+# cannot alter reward for the >99.9% of ticks below it, only bound the rare extreme tail that
+# would otherwise dominate training (verified: this drops the dataset's worst-case single-tick
+# reward from -122,707 to -2,734, a hard, computable ceiling rather than a merely-less-likely
+# extreme). Same technique CreditRL uses to handle anomalous real-world records, applied as a
+# cap instead of an exclusion so no candidate or episode is discarded (Report 00's best,
+# highest-volume market makers stay fully represented). Thresholds are the 99.9th percentile of
+# each coin's own *nonzero* |value| (measured 2026-09-03 from fold 5's real data -- nonzero-
+# restricted because trading_pnl/holding_pnl are exactly zero on most ticks, when no fill
+# occurred or inventory was flat, so a naive percentile would be 0 and clip away real fills).
+TRADING_PNL_CAP = {'BTC': 287.8495, 'ETH': 788.6636, 'SOL': 57.5140}
+HOLDING_PNL_CAP = {'BTC': 995.7606, 'ETH': 2207.5214, 'SOL': 636.9586}
 N_WORKERS = 6  # sized from --profile-one-day 2025-12-15: peak RSS 19.37GB/worker (measured via
 # /usr/bin/time -v), 14:33 wall time for one day-coin. Machine has 128 cores / ~204GB available;
 # 6 workers uses ~116GB, leaving headroom on this heavily shared machine (963 other users,
@@ -262,7 +290,17 @@ def process_day_coin(date, coin, tick_ms=None, hour_range=None):
         ep['trading_pnl'] = fills['trading_pnl'].values
         ep['holding_pnl'] = (ep.groupby(hour_block)['inventory'].shift(1).fillna(0)
                               * ep['mid'].diff().fillna(0))
-        ep['inventory_cost'] = -ENV['inventory_penalty'] * ep['inventory'] ** 2
+        # Winsorized at this coin's own data-derived cap (see TRADING_PNL_CAP/HOLDING_PNL_CAP
+        # above) -- a no-op for the >99.9% of ticks below the threshold, bounds the rare extreme
+        # tail (e.g. a candidate holding a very large real position through a real price move).
+        ep['trading_pnl'] = ep['trading_pnl'].clip(-TRADING_PNL_CAP[coin], TRADING_PNL_CAP[coin])
+        ep['holding_pnl'] = ep['holding_pnl'].clip(-HOLDING_PNL_CAP[coin], HOLDING_PNL_CAP[coin])
+        # Normalized by this coin's own inventory scale (IQR of real |inventory|, see
+        # INVENTORY_SCALE above) -- NOT applied to holding_pnl above, which is genuine dollar
+        # PnL from holding a real position through a real price move and should stay in actual
+        # economic units; only this artificial regularization term is rescaled.
+        inv_scale = max(INVENTORY_SCALE[coin], INVENTORY_SCALE_FLOOR)
+        ep['inventory_cost'] = -ENV['inventory_penalty'] * (ep['inventory'] / inv_scale) ** 2
         ep['spread_cost'] = -ENV['spread_penalty'] * ep['quoted_spread'].fillna(0)
         ep['txn_cost'] = -(ENV['transaction_cost_bps'] / 1e4) * fills['traded_notional'].values
         ep['reward'] = (ep['trading_pnl'] + ep['holding_pnl'] + ep['inventory_cost']

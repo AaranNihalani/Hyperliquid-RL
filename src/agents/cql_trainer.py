@@ -25,38 +25,45 @@ CONFIG = yaml.safe_load(open(REPO / 'configs' / 'base.yaml'))
 AGENT_CFG = CONFIG['agent']
 
 
-CLIP_PERCENTILES = (0.5, 99.5)  # see _safe_min_max's docstring for why raw min/max is unsafe here
+ROBUST_K = 3.0  # bound width in "IQRs from the median" -- a standard robust-outlier convention
+                # (Tukey's fences use 1.5/3.0 for "outlier"/"far outlier"); not a literature-exact
+                # value for this specific problem, revisit if verification still shows drift
+UNDERFLOW_FLOOR = 1e-6  # guards a near-zero IQR (e.g. a near-constant column) from blowing up
+                        # the scaled range when dividing by it -- see build_cql_config's docstring
 
 
-def _safe_min_max(values: np.ndarray) -> tuple:
-    """Per-column scaler bounds from the CLIP_PERCENTILES range rather than raw min/max, plus a
-    zero-range guard, so d3rlpy's MinMaxScaler doesn't divide by zero and a handful of extreme
-    outlier transitions can't single-handedly set the scale for the entire dataset.
+def _robust_bounds(values: np.ndarray) -> tuple:
+    """Per-column scaler bounds centred on the median and scaled by ROBUST_K times the IQR,
+    rather than either raw min/max or a fixed percentile clip -- passed to d3rlpy's existing
+    MinMax*Scaler classes (so save/load and predict()-time application are handled by d3rlpy's
+    own, already-working machinery; only how the bounds are computed changes here).
 
-    Both problems are real and were found by letting an actual training run diverge and tracing
-    why, not guessed in advance:
-    - Zero-range: one-hot calendar columns for a `dow`/`hour` value that never occurs within a
-      single fold's 3-day training window are always 0 -- min=max=0 there, and d3rlpy's own
-      auto-fit divides (x-min)/(max-min) with no guard, producing NaN that silently poisoned the
-      whole policy network (confirmed: crashed the very first real training step with a NaN
-      Normal-distribution parameter).
-    - Outlier domination: a small number of genuinely huge-volume real market-maker candidates
-      (one confirmed case: 319,290 units traded in a single day, individual trades up to 727
-      units) produce reward/inventory values many orders of magnitude beyond a typical
-      candidate's (a single-tick reward of -122,357 against a typical tick's ~-0.02 to -0.17).
-      Raw min-max scaling built its entire [0,1] range around these rare extremes, crushing every
-      normal transition into a near-identical scaled value near 0.56 -- confirmed as the direct
-      cause of a 100,000-step training run where critic_loss grew from 195 to 1.3e17 and the
-      auto-tuned conservatism weight from 0.73 to 51,634, monotonically, from the very first
-      logged step. Percentile-clipped bounds let the bulk of the (normal) data retain a
-      meaningful scaled range; the rare extreme values still exist in the data and land outside
-      [0,1] post-scaling rather than being discarded, but no longer set the scale for everyone
-      else."""
-    lo = np.percentile(values, CLIP_PERCENTILES[0], axis=0)
-    hi = np.percentile(values, CLIP_PERCENTILES[1], axis=0)
-    flat = hi == lo
+    Why this replaces the earlier percentile-clip approach (2026-08-31): percentile clipping
+    bounds the SCALER's range but not the underlying DATA's dynamic range, and a mean/MSE-based
+    critic (also since replaced, see QRQFunctionFactory below) still had to represent target
+    values spanning six-plus orders of magnitude -- confirmed insufficient on its own: even after
+    that fix and switching to a quantile-regression critic, a full 100,000-step run still
+    diverged (critic_loss 99,871 -> 18,513,318 over the run), because the real cause was never
+    the scaler alone -- it was inventory itself spanning wildly different natural scales per coin
+    (a single real SOL candidate reached an inventory of 34,982 units within one hour) feeding an
+    unconditional quadratic reward penalty. That's now fixed at the source (per-coin inventory
+    normalization in episode_construction_full.py's inventory_cost term, see REVISION_PLAN.md,
+    2026-09-03) -- this robust (median/IQR) scaler is now a smaller, complementary safeguard for
+    whatever residual spread remains in observations/actions/rewards generally, not the primary
+    fix for the inventory-driven blowup specifically.
+
+    Zero/near-zero IQR (e.g. one-hot calendar columns for an hour/day that never occurs within a
+    single fold's 3-day window) is guarded by UNDERFLOW_FLOOR rather than dividing by ~0, the
+    same class of bug that crashed the very first real training step with a NaN policy output
+    before this was caught."""
+    median = np.median(values, axis=0)
+    q1, q3 = np.percentile(values, 25, axis=0), np.percentile(values, 75, axis=0)
+    iqr = np.maximum(q3 - q1, UNDERFLOW_FLOOR)
+    lo = median - ROBUST_K * iqr
+    hi = median + ROBUST_K * iqr
+    flat = hi <= lo
     hi = hi.copy()
-    hi[flat] = lo[flat] + 1e-6
+    hi[flat] = lo[flat] + UNDERFLOW_FLOOR
     return lo.astype(np.float32), hi.astype(np.float32)
 
 
@@ -68,12 +75,10 @@ def build_cql_config(dataset: MDPDataset = None) -> CQLConfig:
         all_obs = np.concatenate([ep.observations for ep in dataset.episodes], axis=0)
         all_act = np.concatenate([ep.actions for ep in dataset.episodes], axis=0)
         all_rew = np.concatenate([ep.rewards for ep in dataset.episodes], axis=0)
-        obs_min, obs_max = _safe_min_max(all_obs)
-        act_min, act_max = _safe_min_max(all_act)
-        rew_min, rew_max = (float(np.percentile(all_rew, CLIP_PERCENTILES[0])),
-                             float(np.percentile(all_rew, CLIP_PERCENTILES[1])))
-        if rew_max == rew_min:
-            rew_max += 1e-6
+        obs_min, obs_max = _robust_bounds(all_obs)
+        act_min, act_max = _robust_bounds(all_act)
+        rew_min, rew_max = _robust_bounds(all_rew.reshape(-1, 1))
+        rew_min, rew_max = float(rew_min[0]), float(rew_max[0])
         observation_scaler = MinMaxObservationScaler(minimum=obs_min, maximum=obs_max)
         action_scaler = MinMaxActionScaler(minimum=act_min, maximum=act_max)
         reward_scaler = MinMaxRewardScaler(minimum=rew_min, maximum=rew_max)
