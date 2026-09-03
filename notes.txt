@@ -56,3 +56,8 @@ CURRENT STATUS
 - No open technical questions outstanding -- the divergence is understood and the fix is
   grounded directly in established literature, not an ad-hoc patch. Will report the
   actual training/backtest result once the run completes.
+
+Rescale to common reference range - inventory
+Diagnose explosion root cause fully - scale and reinject on output
+RobustScaler
+Underflow - check potential
