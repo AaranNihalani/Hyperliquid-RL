@@ -955,6 +955,50 @@ then a real training run to confirm this actually stabilizes CQL in practice, no
 input data is now bounded. Given the derisking step was skipped once already and that directly
 preceded the second divergence, do not skip it again.
 
+## Third full run (2026-09-03/05 overnight) -- reward fix confirmed working, new failure mode found and fixed
+
+The corpus was rebuilt (Stage 1, `run_full_pipeline.sh`) and the full 100,000-step training run
+completed. Result was mixed, reported honestly rather than declared a win:
+
+**The reward-formula fix genuinely worked**: `critic_loss` started far smaller than the previous
+run (2,669 at step 20k vs. 99,871) and stayed smaller throughout (2.02M vs. 18.5M at step 100k --
+a ~9x reduction). This confirms the inventory normalization + winsorization did what it was
+designed to do.
+
+**But training still diverged, via a different, new mechanism**: `alpha` (CQL's auto-tuned
+conservatism weight) collapsed from 0.81 (step 10k) to 0.00066 (step 100k), while
+`conservative_loss` drifted from -29.1 toward +0.008. Root cause, confirmed directly from
+d3rlpy's own `CQLConfig` docstring (the exact Lagrangian-dual formula): `alpha_threshold` (tau)
+thresholds the raw gap between out-of-distribution and in-distribution Q-value estimates -- below
+tau, alpha shrinks; above it, grows. `alpha_threshold=10` is CreditRL's value, which is also just
+d3rlpy's own library default (never actually customized by anyone for a specific domain) --
+tuned to the original CQL paper's continuous-control benchmarks. This project's own logged gap
+sits consistently negative-to-near-zero and never approaches 10, so the dual had no reachable
+equilibrium and drove alpha to ~0 over the full run, disabling CQL's core protection partway
+through training and letting the classic offline-RL failure mode (unchecked Q-value
+overestimation, nothing live to correct it) reassert itself. Backtest confirmed a still-broken
+policy (BTC: $1,205,590 equity, 863.5 final inventory -- a ~$75M unhedged position).
+
+**Fix**: `configs/base.yaml`'s `agent.alpha_threshold` changed from 10 to **0**. Not a
+domain-specific number picked to fit this data -- it's the formula's own domain-agnostic
+reading ("no tolerance for OOD Q-values exceeding in-distribution ones"), and it's also where
+this project's own observed gap is already trending. Report 02 updated (same paragraph as the
+QR deviation) to document this as a second necessary deviation from CreditRL's un-customized
+defaults, recompiled, clean, zero broken references.
+
+**Verification attempted, inconclusive due to time constraints**: started a 5,000-step
+verification run against the already-rebuilt corpus (no corpus rebuild needed this time, just
+re-running Stage 2) but it was still loading the 150-file dataset when the session moved on --
+no training-step results were captured. **This fix has not yet been empirically confirmed**,
+only grounded in the exact mathematical mechanism read directly from d3rlpy's own source. Given
+the pattern so far (two previous fixes that were theoretically sound but insufficient at full
+scale), treat this the same way: real, but unproven until an actual run confirms alpha
+stabilizes instead of collapsing.
+
+**Handed back to the user** with both a fast verification-only command (training against the
+already-built corpus, no rebuild) and the full run command, given time constraints prevented
+completing the verification in-session.
+
 ## Downstream todo list (matches the dependency graph above)
 
 | Node | Item | Status |

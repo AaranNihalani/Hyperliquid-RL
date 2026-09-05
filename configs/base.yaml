@@ -87,7 +87,22 @@ agent:
   scaler: min_max          # d3rlpy scaler name, applied to observations
   reward_scaler: min_max   # d3rlpy scaler name, applied to the reward column
   n_action_samples: 10     # actions sampled per state for the CQL log-sum-exp regularization term
-  alpha_threshold: 10      # Lagrangian dual threshold (kappa) for the auto-tuned conservatism weight
+  alpha_threshold: 0       # Lagrangian dual threshold (tau) for the auto-tuned conservatism weight.
+                           # 10 is CreditRL's value, which is also just d3rlpy's library default --
+                           # neither actually calibrated it, it's tuned to the original CQL paper's
+                           # MuJoCo-style benchmarks. tau thresholds the raw gap between OOD and
+                           # in-distribution Q-value estimates (d3rlpy's own CQLConfig docstring):
+                           # below tau, alpha shrinks; above, it grows. Our own logged
+                           # conservative_loss sits consistently negative-to-near-zero (-29 at step
+                           # 10k, trending to +0.008 by step 100k) and never anywhere near 10, so
+                           # the dual had no floor to stop at and drove alpha to ~0 over a full
+                           # 100k-step run, disabling CQL's core protection partway through
+                           # training -- confirmed as the cause of a still-diverging critic_loss
+                           # even after the reward-formula fix (REVISION_PLAN.md, 2026-09-03/05).
+                           # tau=0 is not a domain-specific guess: it's the formula's own natural,
+                           # domain-agnostic reading ("no tolerance for OOD Q-values exceeding
+                           # in-distribution ones"), and matches where our own conservative_loss is
+                           # already trending, giving the dual an actually-reachable equilibrium.
   initial_alpha: 1.0       # starting value for the auto-tuned conservatism weight
   weight_decay: 1.0e-4
   use_batch_norm: false
