@@ -40,16 +40,21 @@ graph TD
     classDef todo fill:#f5f5f5,stroke:#b0b0b0,stroke-width:1px,color:#1a1a1a;
     classDef blocked fill:#f8d7da,stroke:#c0392b,stroke-width:1.5px,color:#1a1a1a;
 
-    class A,B,C,D,E,F,G,R done;
-    class P actionable;
+    class A,B,C,D,E,F,G,R,P done;
+    class I actionable;
     class H blocked;
-    class I,J,K,L,M,N,O todo;
+    class J,K,L,M,N,O todo;
 ```
 
 Reports 00 and 01 are already done and are not on this graph — re-verified with a fresh
-stale-reference sweep, no open items against either. **`[H]` is marked red/blocked, not just
-"todo"**: see the data-coverage gap below — it isn't just waiting for prerequisites, it has a
-real open problem to resolve first.
+stale-reference sweep, no open items against either. **`[P]` moved to done** (2026-09-05):
+backtest complete and written up in Report 02 §8.6. **`[I]` moved to actionable/in-progress**
+(amber): the training code is built and running, currently on its 3rd fix cycle (reward-formula
+normalization, then `alpha_threshold` recalibration), not yet confirmed to actually converge.
+**`[H]` stays blocked, but the reason has changed**: the original data-coverage gap closed weeks
+ago; it's now blocked purely on `[I]` being confirmed stable first, per the deliberate staging
+decision to de-risk the shared pipeline on the simpler agent before touching the encoder-based
+one.
 
 ## Status summary — written feedback
 
@@ -997,7 +1002,33 @@ stabilizes instead of collapsing.
 
 **Handed back to the user** with both a fast verification-only command (training against the
 already-built corpus, no rebuild) and the full run command, given time constraints prevented
-completing the verification in-session.
+completing the verification in-session. User launched the full `run_full_pipeline.sh` as-is
+(redoing the corpus rebuild unnecessarily, since it was unchanged); killed shortly after when the
+backtest's known performance issue came up again.
+
+## Backtest speedup -- exact, not approximate (2026-09-05)
+
+`backtest_policy.py`'s event-driven loop called `policy.predict()` once per real trade (~500K
+trades/day for BTC), which is why the previous run's backtest phase alone took ~16 hours (20:49
+to the next day 12:42) versus ~3 hours for training. Fixed by recognising that everything in the
+observation except `inventory` is derived purely from real market data, not the agent's own
+history, so it can be precomputed vectorized for the whole day at once
+(`_precompute_observation_components`). `inventory` only changes on a fill, and fills are rare in
+a healthy backtest (~0.05% of trades), so trades are processed in `CHUNK_SIZE=2000`-trade chunks:
+speculatively batch-predict a whole chunk assuming inventory stays at its value from the chunk's
+start, then walk it sequentially (cheap, no more NN calls) checking for fills. The moment a fill
+actually changes inventory partway through a chunk, the remaining precomputed predictions in that
+chunk are discarded (they assumed stale inventory) and a fresh chunk starts from the very next
+trade with the corrected value -- every prediction actually used was computed with the inventory
+genuinely in effect at that trade. This is mathematically identical to the original one-at-a-time
+version, not an approximation, and was verified as such: reconstructed a minimal reference
+implementation of the original sequential logic and diffed it against the new version on the same
+300 real trades from a real (if still-broken) checkpoint -- exact match on final_equity, n_fills,
+and final_inventory. Speedup at this small, high-fill-rate (18.7%, since the source policy is
+degenerate) sample was modest (~1.5x, since frequent fills force frequent chunk restarts); for a
+healthy policy at a realistic ~0.05% fill rate, most chunks would go through with zero restarts,
+and the speedup should be dramatic (potentially 100-1000x) -- not yet observed on an actual
+healthy policy, since none exists yet.
 
 ## Downstream todo list (matches the dependency graph above)
 
@@ -1011,9 +1042,9 @@ completing the verification in-session.
 | F | Rewrite Report 02 §2/§3/§6.2 (Episode Definition, Rolling Window, Split) | ✅ **Done** — plus a full 4-report continuity pass. Awaiting your review. |
 | G | Calendar feature: one-hot hour/day-of-week + intensity feature | ✅ **Done** — `src/agents/features.py` verified; the *ablation* half is still blocked on `[H]` existing |
 | R | Resolution bridge (encoder embedding, 1s refresh / 70ms hold) | ✅ **Done, verified** — data-coverage gap fully closed, all 19 days × 3 coins confirmed |
-| P | Encoder-as-standalone benchmark | 🟡 **Running (attempt 4)** — three real bugs found and fixed (CUDA OOM on a shared GPU, a pandas datetime-unit mismatch, and a signal-skew scaling error ~37,500x too large), relaunched on CPU 2026-08-31, results not in yet |
-| H | RL training — primary (CQL + encoder) | 🔴 **Blocked** — data-coverage gap fully closed (all 19 days × 3 coins confirmed via `has_1s_lob()`); only remaining blocker is the training code itself, not yet built |
-| I | RL training — secondary (handcrafted-feature benchmark) | Blocked on G's ablation design (feature itself is ready) |
+| P | Encoder-as-standalone benchmark | ✅ **Done** — backtest complete (2026-08-31, all 72 rows) and written up in Report 02 §8.6 (2026-09-05), recompiled clean. Finding: `kappa=0.5` gives BTC a modest genuine improvement (mean equity -$8.4 -> +$12.7, same 3/6 days profitable, magnitude shifted not day-count), but hurts ETH/SOL at any positive kappa, and `kappa=2` is catastrophic for all three coins (self-crossing, same mechanism as the infinite-horizon AS failure). A real, nuanced, coin-specific finding, not a clean win. |
+| H | RL training — primary (CQL + encoder) | 🔴 **Blocked on `[I]` being confirmed stable first** — shares the exact same pipeline/fixes as `[I]` below, but has never been run even once by design (deliberate staging: secondary agent piloted first since it's simpler and de-risks the shared plumbing) |
+| I | RL training — secondary (handcrafted-feature benchmark) | 🟡 **Training code built, currently on its 3rd fix cycle** — pipeline runs end-to-end without crashing; found and fixed 7+ real bugs across the data/scaling/reward-formula/CQL-hyperparameter layers (see the dedicated writeups above); an overnight run with all fixes applied is in progress, not yet confirmed to actually converge |
 | J | Rolling walk-forward evaluation vs. AS benchmark (finite + infinite + encoder-standalone) | Blocked on H, I, P |
 | K | Volatility-regime behaviour section | Blocked on J |
 | L | Synthesis (ties back to Report 00/01 findings) | Blocked on K |

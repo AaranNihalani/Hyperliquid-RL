@@ -53,24 +53,37 @@ def _load_market_features(date: str, coin: str) -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True).sort_values('tick_time').reset_index(drop=True)
 
 
-def _build_observation(market_row: pd.Series, inventory: float, mode: str,
-                        order_book_component: np.ndarray) -> np.ndarray:
-    """Assembles one observation vector matching state_builder.py's concatenation order exactly:
-    [order_book_component] + [inventory, time_in_episode_s] + one-hot(31) + [recent_vol, vol_regime].
-    order_book_component is precomputed by the caller (64-dim encoder embedding for primary,
-    [recent_vol, recent_intensity, recent_return] for secondary) since it doesn't depend on
-    simulated inventory."""
-    # market_row is a Series pulled via .loc[single_index] from a mixed-dtype frame, so it has
-    # ONE unified dtype (float) -- wrapping it straight into a DataFrame silently coerces hour/dow
-    # to float, breaking one_hot_calendar_features' integer indexing. Cast explicitly.
-    calendar_row = pd.DataFrame({'hour': [int(market_row['hour'])], 'dow': [int(market_row['dow'])]})
-    one_hot = one_hot_calendar_features(calendar_row)[0]
-    tail = np.concatenate([
-        [inventory, market_row['time_in_episode_s']],
-        one_hot,
-        [market_row['recent_vol'], market_row['vol_regime']],
-    ]).astype(np.float32)
-    return np.concatenate([order_book_component, tail]).astype(np.float32)
+def _precompute_observation_components(trades: pd.DataFrame, market: pd.DataFrame, mode: str,
+                                        order_book) -> tuple:
+    """Vectorized precompute of everything in the observation EXCEPT inventory, for every trade
+    at once -- these components (order-book/handcrafted features, time_in_episode_s, one-hot
+    calendar, recent_vol, vol_regime) don't depend on the agent's own simulated position, only on
+    real market data, so there's no need to recompute them one trade at a time.
+
+    Returns (ob_components (n, D_ob) float32, tail_rest (n, 33) float32 = [time_in_episode_s] +
+    one-hot(31) + [recent_vol, vol_regime]) -- everything state_builder.py's concatenation order
+    needs except the [inventory] slot, which the caller inserts per-chunk (see
+    run_policy_backtest: inventory is the only path-dependent piece, and only changes on a fill)."""
+    pos = market.index.get_indexer(trades['time'], method='ffill')
+    mkt = market.iloc[pos]
+
+    if mode == 'primary':
+        ob_pos = order_book.index.get_indexer(trades['time'], method='ffill')
+        ob_components = np.stack(order_book.iloc[ob_pos].to_numpy()).astype(np.float32)
+    else:
+        ob_components = mkt[['recent_vol', 'recent_intensity', 'recent_return']].to_numpy(
+            dtype=np.float32)
+
+    one_hot = one_hot_calendar_features(mkt[['hour', 'dow']].astype(int))
+    tail_rest = np.concatenate([
+        mkt[['time_in_episode_s']].to_numpy(dtype=np.float32),
+        one_hot.astype(np.float32),
+        mkt[['recent_vol', 'vol_regime']].to_numpy(dtype=np.float32),
+    ], axis=1)
+    return ob_components, tail_rest
+
+
+CHUNK_SIZE = 2000  # trades per speculative batch -- see run_policy_backtest's docstring
 
 
 def run_policy_backtest(policy, date: str, coin: str, mode: str, encoder=None,
@@ -81,22 +94,28 @@ def run_policy_backtest(policy, date: str, coin: str, mode: str, encoder=None,
     Returns the same metric shape as the AS benchmark scripts (final_equity, n_fills,
     final_inventory), for direct comparison.
 
-    max_trades: process only the first N trades. Unlike the AS benchmarks (a cheap closed-form
-    formula per trade), each trade here triggers a full policy.predict() neural-net forward pass
-    -- a real BTC day has ~500K trades, so a full run can take hours under load, not the seconds
-    a formula-based backtest takes. Use max_trades to sanity-check the mechanics quickly (pilot
-    purposes); the full, final evaluation should not cap this, and may need a batched-prediction
-    optimization pass before it's practical to run across the full 11-fold sweep."""
+    Batched, not one .predict() call per trade -- exactly equivalent to the fully sequential
+    version, not an approximation. Everything in the observation except `inventory` is
+    market-data-derived and precomputed once, vectorized, for the whole day
+    (_precompute_observation_components). `inventory` only changes on a fill, and fills are rare
+    (~0.05% of trades in a healthy run), so each CHUNK_SIZE-trade chunk is speculatively
+    batch-predicted assuming inventory stays at its value from the start of the chunk; walking
+    the chunk sequentially afterward is then cheap pure-Python/numpy (no more NN calls) to detect
+    fills and update cash/inventory. The moment a fill actually changes inventory partway through
+    a chunk, the assumption behind the REMAINING precomputed predictions in that chunk is now
+    stale, so they are discarded and a fresh chunk starts from the very next trade with the
+    corrected inventory -- every prediction actually used was computed with the inventory value
+    genuinely in effect at that trade, identical to calling .predict() one trade at a time, just
+    without paying per-call overhead for the (common) long stretches between fills. Originally
+    ~500K trades/day each triggering their own .predict() call, measured taking hours; this
+    reduces the call count to roughly (n_trades / CHUNK_SIZE) in the common no-fill-clustering
+    case, down to one call per fill in the worst case (fills every trade) -- never worse than the
+    original.
+
+    max_trades: process only the first N trades, for a quick sanity-check run instead of a full
+    day (pilot purposes)."""
     market = _load_market_features(date, coin)
     market = market.set_index('tick_time')
-
-    if mode == 'primary':
-        from src.agents.encoder_bridge import per_second_embeddings, broadcast_to_rl_ticks
-        second_emb = per_second_embeddings(encoder, date, coin, size_mean, size_std, device=device)
-        embeddings = broadcast_to_rl_ticks(second_emb, pd.DatetimeIndex(market.index))
-        order_book = pd.Series(list(embeddings), index=market.index)
-    else:
-        order_book = None  # computed per-tick below from market row directly
 
     next_date = (pd.Timestamp(date) + pd.Timedelta(days=1)).strftime('%Y-%m-%d')
     frames = [read_trades(str(TRADES), date=date, coins=[coin])]
@@ -112,32 +131,55 @@ def run_policy_backtest(policy, date: str, coin: str, mode: str, encoder=None,
     if max_trades is not None:
         trades = trades.iloc[:max_trades]
 
-    q, cash, mid = 0.0, 0.0, trades['px'].iloc[0]
+    # Trades before the first available market timestamp have no state to build an observation
+    # from -- skipped, matching the original sequential version's `if pd.isna(idx): continue`.
+    valid = market.index.get_indexer(trades['time'], method='ffill') >= 0
+    trades = trades[valid].reset_index(drop=True)
+
+    order_book = None
+    if mode == 'primary':
+        from src.agents.encoder_bridge import per_second_embeddings, broadcast_to_rl_ticks
+        second_emb = per_second_embeddings(encoder, date, coin, size_mean, size_std, device=device)
+        embeddings = broadcast_to_rl_ticks(second_emb, pd.DatetimeIndex(market.index))
+        order_book = pd.Series(list(embeddings), index=market.index)
+
+    ob_components, tail_rest = _precompute_observation_components(trades, market, mode, order_book)
+    prices = trades['px'].to_numpy()
+    n = len(trades)
+
+    q, cash, mid = 0.0, 0.0, prices[0]
     lot_size = LOT_SIZE[coin]
     n_buy = n_sell = 0
 
-    for row in trades.itertuples(index=False):
-        t, px = row.time, row.px
-        idx = market.index.asof(t)
-        if pd.isna(idx):
-            continue
-        market_row = market.loc[idx]
+    i = 0
+    while i < n:
+        end = min(i + CHUNK_SIZE, n)
+        chunk_obs = np.concatenate([
+            ob_components[i:end],
+            np.full((end - i, 1), q, dtype=np.float32),
+            tail_rest[i:end],
+        ], axis=1)
+        actions = policy.predict(chunk_obs)
 
-        if mode == 'primary':
-            ob_component = order_book.asof(t)
+        for j in range(i, end):
+            action = actions[j - i]
+            bid_offset, ask_offset = max(0.0, float(action[0])), max(0.0, float(action[1]))
+            bid, ask = mid - bid_offset, mid + ask_offset
+            px = prices[j]
+
+            if px <= bid:
+                q += lot_size; cash -= bid * lot_size; n_buy += 1
+                mid = px
+                i = j + 1
+                break  # inventory changed -- the rest of this chunk's predictions assumed the
+                       # old q and are now stale; discard them, start a fresh chunk from here
+            elif px >= ask:
+                q -= lot_size; cash += ask * lot_size; n_sell += 1
+                mid = px
+                i = j + 1
+                break
+            mid = px
         else:
-            ob_component = market_row[['recent_vol', 'recent_intensity', 'recent_return']].to_numpy(
-                dtype=np.float32)
-
-        obs = _build_observation(market_row, q, mode, ob_component)
-        action = policy.predict(obs[None, :])[0]
-        bid_offset, ask_offset = max(0.0, float(action[0])), max(0.0, float(action[1]))
-        bid, ask = mid - bid_offset, mid + ask_offset
-
-        if px <= bid:
-            q += lot_size; cash -= bid * lot_size; n_buy += 1
-        elif px >= ask:
-            q -= lot_size; cash += ask * lot_size; n_sell += 1
-        mid = px
+            i = end  # no fill anywhere in this chunk -- every precomputed prediction was valid
 
     return dict(final_equity=cash + q * mid, n_fills=n_buy + n_sell, final_inventory=q)

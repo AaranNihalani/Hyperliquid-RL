@@ -346,6 +346,31 @@ SOL & \$0.036 & $-$\$68.21 & \textbf{$-$\$537.39} & 1/6 (17\%) \\
 The infinite-horizon model quotes far tighter than the finite-horizon one on every coin (e.g.\ \$13.19 vs.\ \$116.64 mean spread for BTC) and loses far more money everywhere, including on BTC, the one coin where the finite model is net profitable. The mechanism is direct: with no time-to-close term, the infinite-horizon spread depends only on current inventory and the structural parameters $\sigma,\gamma,k,A$, so it never widens defensively the way the finite model does as the trading day progresses -- and that end-of-day widening, despite being anchored to an arbitrary boundary, turns out to be doing real protective work against adverse selection that the theoretically more principled infinite-horizon formulation cannot replicate. A model with no artificial horizon is not automatically a better market maker; here, the artificial horizon's side effect (progressively wider quotes as a reference point approaches) is closer to what real defensive quoting looks like than the stationary alternative.
 
 \FloatBarrier
+
+\subsection{Encoder-as-standalone benchmark}
+\label{sec:encoder-standalone}
+
+A separate question from whether an RL policy built on the LOB encoder's embeddings outperforms AS (Sections~\ref{sec:state}--\ref{sec:algorithm}, results pending) is whether the encoder's own directional signal has standalone economic value at all, independent of any RL policy wrapped around it. This is tested directly: the finite-horizon model's reservation price is skewed by a term proportional to the encoder's predicted direction,
+\[
+r_t = \text{mid}_t - q_t\,\eta\,\sigma^2(T-t) + \kappa \cdot \text{signal}_t \cdot \frac{\text{spread}_t}{2},
+\]
+reusing the exact calibrated $A,k,\eta$ from Section~\ref{sec:as} unchanged, so this isolates one variable (the added signal term) rather than building a new model. $\text{signal}_t \in [-1,1]$ is $P(\text{up})-P(\text{down})$ from a small logistic-regression probe fit on top of the frozen encoder's own embeddings (the saved checkpoint is backbone-only, the classification head used for pretraining having been discarded by design, so a fresh probe is needed to get a directional prediction out of it at all). $\kappa$ is swept over $\{0, 0.5, 1, 2\}$: $\kappa=0$ exactly reproduces the finite AS model (a sanity check), $\kappa=1$ means a maximum-confidence signal shifts the reservation price by half the model's own spread, $\kappa=2$ by a full spread. Backtested identically to the AS variants above, on the same six final-evaluation fold test days per coin (Section~\ref{sec:split}):
+
+\begin{center}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+\textbf{Coin} & \textbf{Mean equity ($\kappa=0$)} & \textbf{Mean equity ($\kappa=0.5$)} & \textbf{Mean equity ($\kappa=1$)} & \textbf{Mean equity ($\kappa=2$)} \\
+\midrule
+BTC & $-$\$8.38 & \textbf{+\$12.71} & $-$\$168.79 & $-$\$24{,}113.53 \\
+ETH & $-$\$9.65 & $-$\$38.59 & $-$\$231.02 & $-$\$3{,}922.58 \\
+SOL & $-$\$76.26 & $-$\$159.90 & $-$\$1{,}134.10 & $-$\$6{,}769.43 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+This is a genuine, mixed finding, not a clean win or a clean rejection. For BTC specifically, a modest signal weighting ($\kappa=0.5$) turns the baseline's small mean loss into a small mean profit -- the same 3 of 6 days remain profitable at both $\kappa=0$ and $\kappa=0.5$, so the signal is not creating new winning days, but it is shifting the magnitude of gains and losses enough to flip the average -- the only case anywhere in this table where adding the signal helps. For ETH and SOL, every positive $\kappa$ makes the baseline worse, and for all three coins $\kappa=2$ is catastrophic: at maximum weighting, a confident signal shifts the reservation price by a full spread, which can push the quoted bid above (or ask below) the model's own resting price on the other side, causing the model to cross its own market and trade against nearly every tick that follows -- exactly the mechanism already diagnosed for the infinite-horizon variant's own failure mode above, here self-inflicted by an over-aggressive signal weighting rather than a missing time-decay term. The encoder's directional signal is not a free source of edge that can simply be dialed up: it has real, if narrow, standalone value for BTC at a conservative weighting, and no evidence of value for ETH or SOL at any weighting tested.
+
+\FloatBarrier
 \section{Limitations}
 \label{sec:limitations}
 
