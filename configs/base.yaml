@@ -87,23 +87,42 @@ agent:
   scaler: min_max          # d3rlpy scaler name, applied to observations
   reward_scaler: min_max   # d3rlpy scaler name, applied to the reward column
   n_action_samples: 10     # actions sampled per state for the CQL log-sum-exp regularization term
-  alpha_threshold: 0       # Lagrangian dual threshold (tau) for the auto-tuned conservatism weight.
-                           # 10 is CreditRL's value, which is also just d3rlpy's library default --
-                           # neither actually calibrated it, it's tuned to the original CQL paper's
-                           # MuJoCo-style benchmarks. tau thresholds the raw gap between OOD and
-                           # in-distribution Q-value estimates (d3rlpy's own CQLConfig docstring):
-                           # below tau, alpha shrinks; above, it grows. Our own logged
-                           # conservative_loss sits consistently negative-to-near-zero (-29 at step
-                           # 10k, trending to +0.008 by step 100k) and never anywhere near 10, so
-                           # the dual had no floor to stop at and drove alpha to ~0 over a full
-                           # 100k-step run, disabling CQL's core protection partway through
-                           # training -- confirmed as the cause of a still-diverging critic_loss
-                           # even after the reward-formula fix (REVISION_PLAN.md, 2026-09-03/05).
-                           # tau=0 is not a domain-specific guess: it's the formula's own natural,
-                           # domain-agnostic reading ("no tolerance for OOD Q-values exceeding
-                           # in-distribution ones"), and matches where our own conservative_loss is
-                           # already trending, giving the dual an actually-reachable equilibrium.
-  initial_alpha: 1.0       # starting value for the auto-tuned conservatism weight
+  alpha_threshold: 0       # Lagrangian dual threshold (tau). NOW INERT -- see alpha_learning_rate
+                           # below, which disables the dual entirely. Left here (rather than
+                           # deleted) as a record of why the auto-tuned Lagrange variant doesn't
+                           # work for this domain: tau=10 (CreditRL/library default) let alpha
+                           # collapse to ~0 (REVISION_PLAN.md, 2026-09-03/05); the "fix" of tau=0
+                           # then caused alpha to explode instead (1.39 -> 27,271 over 100k steps,
+                           # 2026-09-05/06 run) -- reconstructing the raw OOD-vs-data Q gap from
+                           # the logged conservative_loss/alpha showed it sits flat around ~10 for
+                           # the ENTIRE run regardless of how large alpha gets (10.8 at step 10k,
+                           # 9.6 at step 100k), i.e. this critic has a real, non-zero achievable
+                           # floor on that gap that no amount of penalty pressure closes. Any
+                           # tau below ~10 is therefore structurally unreachable -> alpha has no
+                           # equilibrium -> runaway, and any tau picked analytically (10, 0, or
+                           # anything else) is just guessing at a number that depends on this
+                           # specific critic/data, exactly what the Lagrange variant is supposed
+                           # to avoid needing. Abandoned in favor of the fixed-alpha variant below.
+  alpha_learning_rate: 0   # 0 disables the Lagrangian dual optimizer entirely (confirmed in
+                           # d3rlpy's cql.py: `if alpha_learning_rate > 0: create alpha_optim else:
+                           # alpha_optim = None`, so update_alpha is never called and alpha stays
+                           # fixed at initial_alpha for the whole run) -- this is the original CQL
+                           # paper's (Kumar et al. 2020) OTHER variant, "CQL(H) fixed alpha", which
+                           # their own reference implementation uses for dense-reward domains
+                           # (MuJoCo) rather than the auto-tuned Lagrange variant they reserve for
+                           # sparse-reward domains (AntMaze) where a good fixed alpha is hard to
+                           # guess in advance. Our per-tick reward is dense, like MuJoCo, so this
+                           # is the variant the paper's own precedent points to -- not an ad hoc
+                           # workaround for the tau-guessing problem above.
+  initial_alpha: 1.0       # with the dual disabled, this is now the FIXED conservatism weight for
+                           # the entire run (previously just the starting point before auto-tuning
+                           # took over). Effective total penalty = initial_alpha * cql_alpha
+                           # (conservative_weight, 5.0) = 5.0, applied constantly -- similar order
+                           # of magnitude to the (stable) very start of the diverging 2026-09-05/06
+                           # run (alpha=1.39 at step 10k) before the runaway took hold, so this is
+                           # a reasonable starting point, not assumed final (Report 02 Section 4:
+                           # to be tuned on the validation folds like every other CQL hyperparameter
+                           # once training is actually stable).
   weight_decay: 1.0e-4
   use_batch_norm: false
   # NOT adopted from CreditRL: n_epochs=20 (this project uses training.n_steps=100_000 gradient

@@ -106,6 +106,7 @@ def build_cql_config(dataset: MDPDataset = None) -> CQLConfig:
         n_critics=AGENT_CFG['n_critics'],
         conservative_weight=AGENT_CFG['cql_alpha'],
         alpha_threshold=AGENT_CFG['alpha_threshold'],
+        alpha_learning_rate=AGENT_CFG['alpha_learning_rate'],
         initial_alpha=AGENT_CFG['initial_alpha'],
         n_action_samples=AGENT_CFG['n_action_samples'],
         observation_scaler=observation_scaler,

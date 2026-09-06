@@ -50,7 +50,25 @@ def _load_market_features(date: str, coin: str) -> pd.DataFrame:
         frames.append(df[df['address'] == first_addr].drop(columns='address'))
     if not frames:
         raise FileNotFoundError(f"No episode files found for {coin} {date}")
-    return pd.concat(frames, ignore_index=True).sort_values('tick_time').reset_index(drop=True)
+    market = pd.concat(frames, ignore_index=True).sort_values('tick_time').reset_index(drop=True)
+    # mid/recent_vol/recent_return/vol_regime all need a rolling window of prior ticks (or, for
+    # mid, a trade to have occurred yet), so the first ~60s of every trading day (before that
+    # window has any history to compute from) is NaN by construction -- true for every
+    # (date, coin), not a SOL-specific data gap. Training never sees this (rl_dataset.py drops
+    # NaN rows before building episodes), but the backtest starts exactly at the trading-day
+    # boundary and hits it every time. Left unhandled, a NaN observation produces a NaN policy
+    # action, and Python's max(0.0, float('nan')) silently returns 0.0 -- collapsing the quote to
+    # sit exactly at mid, identically, regardless of the actual trained policy (confirmed: this
+    # was the exact cause of two different, genuinely different checkpoints producing
+    # byte-identical SOL backtest results). Initially only recent_vol/recent_return were
+    # backward-filled here; vol_regime and mid were missed in that first pass and still produced
+    # NaN actions -- confirmed by inspecting raw policy.predict() output directly, not just NaN
+    # counts on the two columns fixed first. All four are backward-filled from the first valid
+    # value, matching the same warm-up-gap convention already used in encoder_bridge.py's
+    # broadcast_to_rl_ticks.
+    market[['mid', 'recent_vol', 'recent_return', 'vol_regime']] = market[
+        ['mid', 'recent_vol', 'recent_return', 'vol_regime']].bfill()
+    return market
 
 
 def _precompute_observation_components(trades: pd.DataFrame, market: pd.DataFrame, mode: str,

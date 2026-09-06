@@ -1030,6 +1030,73 @@ healthy policy at a realistic ~0.05% fill rate, most chunks would go through wit
 and the speedup should be dramatic (potentially 100-1000x) -- not yet observed on an actual
 healthy policy, since none exists yet.
 
+## Fourth full run (2026-09-05/06 overnight) -- alpha_threshold=0 caused the opposite failure (explosion), root-caused and fixed via the paper's fixed-alpha variant
+
+The `alpha_threshold=10 -> 0` fix from the previous section was run overnight (full corpus rebuild
++ 100k-step training). Result: `alpha` exploded upward instead of collapsing --
+1.39 (step 10k) -> 3.99 (20k) -> 12.06 (30k) -> 36.37 (40k) -> 109.5 (50k) -> 329.5 (60k) ->
+991.6 (70k) -> 2985.5 (80k) -> 9021.2 (90k) -> **27,271.3 (100k)**, with `conservative_loss`
+growing in lockstep (75.1 -> 1,305,263) and `critic_loss` almost entirely made up of it by the end
+(1,305,408 total, 1,305,263 from the conservative term alone). Backtest confirmed a badly broken
+policy (BTC: -$1,171,234.86 equity, -873.27 final inventory).
+
+**Root cause, confirmed by reconstructing the raw gap from the logged numbers** (d3rlpy's
+`conservative_loss` as logged = `alpha * conservative_weight * (raw_gap - alpha_threshold)`; with
+`conservative_weight=5.0` and `alpha_threshold=0` fixed, `raw_gap = logged_loss / (alpha * 5.0)`):
+at step 10k, `raw_gap = 75.1 / (1.39 * 5.0) = 10.8`; at step 100k, `raw_gap = 1,305,263 /
+(27,271.3 * 5.0) = 9.6`. **The raw OOD-vs-data Q gap sits essentially flat around 9.6-10.8 for the
+entire run, regardless of how large alpha gets.** This means the critic has a genuine, non-zero
+floor on this gap that no amount of penalty pressure closes -- `alpha_threshold=0` asked the
+Lagrangian dual to push the gap to <=0, which is structurally unreachable here, so the dual has no
+equilibrium and alpha grows without bound. Confirmed directly in d3rlpy's source
+(`cql_impl.py`): `update_alpha` does gradient ascent on `alpha` whenever
+`conservative_loss = conservative_weight * (raw_gap - alpha_threshold)` is positive, with no
+real upper bound (`clamp(0, 1e6)` is not a meaningful ceiling).
+
+**This also surfaced a second, independent bug while investigating**: `backtest_policy.py`'s
+`_load_market_features` produced NaN observations for the first ~60 seconds of every trading day
+(`recent_vol`/`recent_return`/`vol_regime`/`mid` all need a rolling window or a first trade to
+compute from something that hasn't accumulated yet at the day boundary). A NaN observation
+produces a NaN policy action, and Python's `max(0.0, float('nan'))` silently evaluates to `0.0`,
+collapsing the quote to sit exactly at mid -- identically, regardless of the actual trained
+policy. Caught because SOL's backtest gave byte-identical results (equity $571.00, 56 fills,
+72.0 final inventory) for two genuinely different checkpoints (confirmed different via a direct
+raw-prediction diff on synthetic input first, ruling out "same weights"). Root-caused by
+inspecting `policy.predict()`'s raw output directly (still NaN after a first, incomplete fix that
+only backward-filled 2 of the 4 affected columns) rather than trusting NaN-count checks alone.
+Fixed in `_load_market_features` by backward-filling all four columns (`mid`, `recent_vol`,
+`recent_return`, `vol_regime`) from each day's first valid value, matching the same warm-up-gap
+convention already used in `encoder_bridge.py`'s `broadcast_to_rl_ticks`. Verified: zero NaNs
+anywhere in the observation, and the two checkpoints now produce genuinely different raw actions
+on identical input. This is a **measurement** fix, not a training fix -- it does not touch why
+training itself diverged, only restores the backtest's ability to tell a good policy from a bad
+one.
+
+**Fix for the training divergence**: checked the original CQL paper (Kumar et al., 2020) and its
+reference implementation directly rather than guess a third threshold value. The paper offers two
+variants: the Lagrangian dual (used in their own code for sparse-reward domains like AntMaze,
+where a good fixed alpha is hard to guess) and a **fixed alpha with the dual disabled entirely**
+(used for dense-reward domains like MuJoCo, closer to this project's own dense per-tick reward).
+Two different analytically-chosen thresholds (10, then 0) have now both failed for the same
+underlying reason -- this project's achievable gap floor (~10) isn't something that can be
+guessed at, it's a property of this specific critic/data that a Lagrangian threshold has to
+happen to match. Rather than search for the one number that currently sits at this run's floor
+(itself liable to shift with any future change to network size, data, or reward scale), switched
+to the paper's non-Lagrangian variant instead: `configs/base.yaml` gets a new
+`agent.alpha_learning_rate: 0`, wired into `cql_trainer.py`'s `CQLConfig(...)` call. Confirmed
+directly in d3rlpy's `cql.py`: `alpha_learning_rate=0` means `alpha_optim = None`, so
+`update_alpha` is never called and `alpha` stays fixed at `initial_alpha` (1.0) for the entire
+run -- a constant, bounded conservative penalty (`initial_alpha * conservative_weight ≈ 5.0` per
+step) instead of an unbounded escalating one. `alpha_threshold` is left in the config as an inert
+record of why the Lagrangian variant was abandoned, rather than deleted. Report 02's CQL-deviation
+paragraph rewritten to cover the full history (both failed thresholds, the gap-floor diagnosis,
+and the fixed-alpha fix per the paper's own precedent), recompiled, zero broken references.
+
+**Not yet empirically confirmed** -- this is the 4th distinct training failure in a row (raw
+outlier domination -> QR-insufficient-at-scale -> alpha-collapse -> alpha-explosion), and the
+pattern so far is that a fix theoretically sound at the mechanism level has still needed a real
+run to prove out. A validation run is the immediate next step.
+
 ## Downstream todo list (matches the dependency graph above)
 
 | Node | Item | Status |
@@ -1044,7 +1111,7 @@ healthy policy, since none exists yet.
 | R | Resolution bridge (encoder embedding, 1s refresh / 70ms hold) | ✅ **Done, verified** — data-coverage gap fully closed, all 19 days × 3 coins confirmed |
 | P | Encoder-as-standalone benchmark | ✅ **Done** — backtest complete (2026-08-31, all 72 rows) and written up in Report 02 §8.6 (2026-09-05), recompiled clean. Finding: `kappa=0.5` gives BTC a modest genuine improvement (mean equity -$8.4 -> +$12.7, same 3/6 days profitable, magnitude shifted not day-count), but hurts ETH/SOL at any positive kappa, and `kappa=2` is catastrophic for all three coins (self-crossing, same mechanism as the infinite-horizon AS failure). A real, nuanced, coin-specific finding, not a clean win. |
 | H | RL training — primary (CQL + encoder) | 🔴 **Blocked on `[I]` being confirmed stable first** — shares the exact same pipeline/fixes as `[I]` below, but has never been run even once by design (deliberate staging: secondary agent piloted first since it's simpler and de-risks the shared plumbing) |
-| I | RL training — secondary (handcrafted-feature benchmark) | 🟡 **Training code built, currently on its 3rd fix cycle** — pipeline runs end-to-end without crashing; found and fixed 7+ real bugs across the data/scaling/reward-formula/CQL-hyperparameter layers (see the dedicated writeups above); an overnight run with all fixes applied is in progress, not yet confirmed to actually converge |
+| I | RL training — secondary (handcrafted-feature benchmark) | 🟡 **Training code built, currently on its 4th fix cycle** — pipeline runs end-to-end without crashing; found and fixed 9+ real bugs across the data/scaling/reward-formula/CQL-hyperparameter/backtest-measurement layers (see the dedicated writeups above); latest fix (fixed-alpha CQL, dual disabled) not yet run |
 | J | Rolling walk-forward evaluation vs. AS benchmark (finite + infinite + encoder-standalone) | Blocked on H, I, P |
 | K | Volatility-regime behaviour section | Blocked on J |
 | L | Synthesis (ties back to Report 00/01 findings) | Blocked on K |
