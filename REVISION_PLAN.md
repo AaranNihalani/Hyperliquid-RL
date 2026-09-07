@@ -1314,6 +1314,46 @@ this exact failure mode in the literature.
 run, with this activation fix plus the still-standing alpha/temp/actor-weight_decay fixes, is the
 next validation step.
 
+## Ninth run: the scaler fix itself exposed a critic divergence, isolated and fixed with gradient clipping (2026-09-07)
+
+Launched a 9th run with the swish fix alone (previous section), but killed it at step 20,000 once
+the scaler bug below was found and needed a full dataset rebuild to test -- no full backtest from
+this run. A 10th run, with both the swish fix and the scaler fix, was then launched.
+
+**The 10th run diverged in a new, more severe way within its first checkpoint**: `critic_loss =
+-4,485,407,109` and `conservative_loss = -8,261,544,037` at step 10,000 -- both catastrophically
+large negative numbers, a different failure signature from anything seen in the previous 9 runs
+(those were positive and in the thousands-to-millions range, not billions). Inspecting the saved
+critic's weights directly confirmed a genuine explosion: abs_mean 1.0-3.1 across every layer, vs.
+a healthy run's 0.02-0.05.
+
+**Isolated the true cause by direct comparison rather than guessing**: reloaded the 9th run's
+(killed, but partially trained) checkpoints at the same steps (10k, 20k) -- swish activation, but
+still the OLD, buggy scaler bounds -- and its critic weights were healthy (abs_mean 0.02-0.05) at
+both steps. This rules out swish as the cause. The scaler fix itself is what exposed this: the
+old, technically-wrong bounds (see previous section, recent_return's degenerate-IQR window) were
+accidentally crushing that feature's real signal to roughly 1/1000th of its true magnitude before
+it ever reached the network -- and that accidental attenuation was quietly keeping the critic's
+TD-bootstrap recursion (`Q(s,a) ~= r + gamma*Q(s',a')`, a well-documented deep-RL divergence mode
+whose compounding-instability risk traces back to DQN's original stabilization tricks) numerically
+tame. Correcting the scaler removed that accidental protection and exposed a pre-existing
+instability that had never been triggered before, because `recent_return`'s real-scale signal had
+never actually reached the network with meaningful magnitude in any prior run.
+
+**Fix**: `configs/base.yaml` gets `agent.critic_grad_clip_norm: 1.0`, wired into
+`cql_trainer.py`'s critic `AdamFactory(clip_grad_norm=...)` -- gradient-norm clipping, the
+standard, near-universal safeguard against exactly this failure mode. Flagged explicitly as
+different in kind from every other fix in this file: `1.0` is a commonly-used default across
+published deep-RL implementations, not a value derived from this project's own measured data the
+way `tau=10`, `swish`, or the scaler fix were. Applied to the critic optimizer only, matching the
+specific measured evidence (the actor's weights were not checked in the diverged run, and the
+actor's own optimizer was only just carefully re-tuned via the weight_decay fix -- no reason yet
+to touch it further).
+
+**Verification**: a short 3,000-step smoke test (not a full 100k-step run) launched first,
+specifically to check the critic's weight norms stay bounded before committing another ~1.5-2
+hour full run to an unvalidated new mechanism -- in progress as of this writing.
+
 ## Downstream todo list (matches the dependency graph above)
 
 | Node | Item | Status |
@@ -1328,7 +1368,7 @@ next validation step.
 | R | Resolution bridge (encoder embedding, 1s refresh / 70ms hold) | ✅ **Done, verified** — data-coverage gap fully closed, all 19 days × 3 coins confirmed |
 | P | Encoder-as-standalone benchmark | ✅ **Done** — backtest complete (2026-08-31, all 72 rows) and written up in Report 02 §8.6 (2026-09-05), recompiled clean. Finding: `kappa=0.5` gives BTC a modest genuine improvement (mean equity -$8.4 -> +$12.7, same 3/6 days profitable, magnitude shifted not day-count), but hurts ETH/SOL at any positive kappa, and `kappa=2` is catastrophic for all three coins (self-crossing, same mechanism as the infinite-horizon AS failure). A real, nuanced, coin-specific finding, not a clean win. |
 | H | RL training — primary (CQL + encoder) | 🔴 **Blocked on `[I]` being confirmed stable first** — shares the exact same pipeline/fixes as `[I]` below, but has never been run even once by design (deliberate staging: secondary agent piloted first since it's simpler and de-risks the shared plumbing) |
-| I | RL training — secondary (handcrafted-feature benchmark) | 🟡 **Training code built, currently on its 8th fix cycle** — pipeline runs end-to-end without crashing; successive runs fixed reward outliers, alpha collapse/explosion, temp decay, and actor weight collapse, each time exposing a further, previously-hidden problem underneath; 8th run's actor had healthy weights but a fully dead (all-zero-output) ReLU encoder, fixed via switching to swish activation for both actor and critic; found and fixed 12+ real bugs across the data/scaling/reward-formula/CQL-hyperparameter/backtest-measurement/network-architecture layers (see the dedicated writeups above); latest fix not yet run |
+| I | RL training — secondary (handcrafted-feature benchmark) | 🟡 **Training code built, currently on its 10th fix cycle** — pipeline runs end-to-end without crashing; successive runs fixed reward outliers, alpha collapse/explosion, temp decay, actor weight collapse, a dead-ReLU encoder, and a degenerate observation-scaler column, each time exposing a further, previously-hidden problem underneath; fixing the scaler bug itself exposed a critic divergence (removed an accidental, unintended stabilizing effect of the old bug), now addressed with gradient-norm clipping on the critic optimizer; found and fixed 14+ real bugs across the data/scaling/reward-formula/CQL-hyperparameter/backtest-measurement/network-architecture layers (see the dedicated writeups above); latest fix currently in a short smoke test, full run not yet launched |
 | J | Rolling walk-forward evaluation vs. AS benchmark (finite + infinite + encoder-standalone) | Blocked on H, I, P |
 | K | Volatility-regime behaviour section | Blocked on J |
 | L | Synthesis (ties back to Report 00/01 findings) | Blocked on K |

@@ -204,6 +204,30 @@ agent:
                            # -- carried over as one shared value alongside the critic's, untested for
                            # whether it transfers to a domain where the actor's signal may be weaker/
                            # noisier than CreditRL's own credit-pricing setup.
+  critic_grad_clip_norm: 1.0  # d3rlpy's AdamFactory clip_grad_norm, previously unset (None). The
+                           # 10th run (this fix's predecessor) fixed a genuine bug in the
+                           # observation scaler (_robust_bounds's degenerate-IQR fallback gave
+                           # recent_return a scaler window ~1000x too narrow) -- but doing so
+                           # exposed a DIFFERENT, previously-hidden problem: the critic's weights
+                           # exploded within the very first 10,000 steps (abs_mean 1.0-3.1, vs. a
+                           # healthy run's 0.02-0.05), and critic_loss reached -4.5 billion.
+                           # Confirmed this wasn't caused by swish (comparing against the prior
+                           # run's step-10k/20k critic weights, still swish but with the OLD broken
+                           # scaler, which stayed healthy at 0.02-0.05) -- the scaler fix itself is
+                           # what exposed this: the old, technically-wrong tiny bounds were
+                           # accidentally crushing recent_return's real signal to ~1/1000th its true
+                           # magnitude before it reached the network, which incidentally kept the
+                           # critic's TD-bootstrap recursion (`Q(s,a) ~= r + gamma*Q(s',a')`, which
+                           # compounds any instability across training steps -- a classic, well-
+                           # documented deep-RL divergence mode traceable to DQN's original
+                           # stabilization tricks) numerically tame. Fixing the scaler correctly
+                           # removed that accidental protection. Gradient-norm clipping on the
+                           # critic optimizer is the standard, near-universal safeguard against
+                           # exactly this failure mode. Unlike the other fixes in this file, 1.0 is
+                           # NOT derived from this project's own measured data -- it's a commonly-
+                           # used default across published deep-RL implementations, adopted as a
+                           # reasonable starting point given no direct evidence yet pins down a
+                           # better value for this domain specifically.
   use_batch_norm: false
   # NOT adopted from CreditRL: n_epochs=20 (this project uses training.n_steps=100_000 gradient
   # steps instead, since the per-fold dataset is orders of magnitude larger than CreditRL's);

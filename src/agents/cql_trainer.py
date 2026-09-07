@@ -118,7 +118,10 @@ def build_cql_config(dataset: MDPDataset = None) -> CQLConfig:
         batch_size=AGENT_CFG['batch_size'],
         gamma=AGENT_CFG['gamma'],
         critic_learning_rate=AGENT_CFG['learning_rate'],
-        critic_optim_factory=AdamFactory(weight_decay=AGENT_CFG['critic_weight_decay']),
+        critic_optim_factory=AdamFactory(
+            weight_decay=AGENT_CFG['critic_weight_decay'],
+            clip_grad_norm=AGENT_CFG['critic_grad_clip_norm'],
+        ),
         actor_optim_factory=AdamFactory(weight_decay=AGENT_CFG['actor_weight_decay']),
         actor_encoder_factory=encoder_factory,
         critic_encoder_factory=encoder_factory,
