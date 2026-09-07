@@ -1097,6 +1097,77 @@ outlier domination -> QR-insufficient-at-scale -> alpha-collapse -> alpha-explos
 pattern so far is that a fix theoretically sound at the mechanism level has still needed a real
 run to prove out. A validation run is the immediate next step.
 
+## Fifth full run (2026-09-06/07 overnight) -- training finally numerically stable, but the actor collapsed to a state-independent constant action; root-caused and fixed via the same fixed-vs-auto-tuned pattern, applied to temperature this time
+
+The fixed-alpha fix from the previous section was run overnight (`train_pilot.py`, no corpus
+rebuild needed). **Training itself was finally stable, for the first time across 5 attempts**:
+`alpha` held exactly at 1.0 for the entire run (dual disabled, as designed), `conservative_loss`
+settled into a tight, bounded band (~48, vs. the previous run's 75 -> 1,305,263), and `critic_loss`
+decreased monotonically and substantially (9,454 at step 10k -> 712 at step 100k). This is the
+first run where the critic looks like it actually converged rather than diverged.
+
+**But the backtest (run automatically by `train_pilot.py` against fold 5's test day,
+2025-12-11) was catastrophically broken anyway**, proving a converged critic loss does not by
+itself mean a usable policy:
+
+| coin | equity | fills | final inventory |
+|---|---|---|---|
+| BTC | $3,429,392.43 | 459,105 | 2,607.27 |
+| ETH | $741,415.72 | 272,529 | 17,446.50 |
+| SOL | $766,678.54 | 132,079 | 161,870.00 |
+
+Fill counts are 50-90% of the entire day's trade volume, and final inventory is thousands to
+hundreds of thousands of units against a `max_inventory=10` design target -- nearly every single
+trade filling, in one direction, all day.
+
+**Root cause, confirmed by inspecting the raw policy output directly** (not inferred from the
+backtest numbers alone): fed the same checkpoint real observations with inventory swept across
+0, +5, -5 and otherwise varying market state -- the policy returned the exact same action every
+time (BTC: `bid_offset=-12.71`, `ask_offset=-4.61`, standard deviation ~1e-6 across 2,000 distinct
+real observations). Since both offsets are negative, `max(0.0, action)` in the backtest clips both
+to exactly 0, so every quote sits at `bid=ask=mid` -- explaining the near-100% fill rate and
+runaway one-directional inventory in one mechanism. This is actor collapse, a state-independent
+policy, not the NaN-observation bug from the previous section (already fixed and confirmed absent
+here) and not a critic-side divergence (the critic loss curve looks fine).
+
+Traced to `temp` -- SAC's entropy-bonus coefficient (the term that keeps the actor exploring and
+differentiating its output across states during training rather than collapsing to one fixed
+action it thinks locally maximizes the critic). The training log shows `temp` decaying
+geometrically from 1.04 (step 10k) to 0.00047 (step 100k), i.e. essentially to zero well before
+the run finished. Confirmed directly in d3rlpy's `sac_impl.py`: `temp` is auto-tuned via a
+Lagrangian dual structurally identical to the `alpha` mechanism from the previous section, against
+a fixed target entropy of `-action_size` (`-2` here, the standard SAC default from Haarnoja et
+al., 2018). Because our policy's entropy sat above that (trivially easy) target for the entire
+run, the dual had nothing to push back against and drove `temp` toward 0 with no equilibrium --
+the exact same failure shape (a Lagrangian dual whose constraint doesn't match this domain,
+drifting to an extreme with no floor) as the alpha explosion two sections up, just acting on
+exploration/state-differentiation instead of conservatism.
+
+**Fix, following the same principle already applied to alpha**: rather than re-tune the entropy
+target (same class of guessing-game that failed twice for alpha's threshold), disable the
+auto-tuning entirely. Checked that this is standard, documented practice, not ad hoc: the original
+SAC paper (Haarnoja et al., 2018) reports a fixed, non-auto-tuned temperature as one of its two
+standard configurations for continuous control, and every major SAC implementation (e.g. Stable-
+Baselines3's `ent_coef`, which accepts either `'auto'` or a fixed float, explicitly documented as
+an alternative for auto-tuning instability) supports the same fixed-temperature option.
+`configs/base.yaml` gets `agent.temp_learning_rate: 0` (wired into `cql_trainer.py`'s
+`CQLConfig(...)`, disabling `temp_optim` exactly as `alpha_learning_rate: 0` disables `alpha_optim`)
+and `agent.initial_temperature: 0.2` -- grounded in two independent references rather than picked
+in isolation: it's the original SAC paper's own commonly-cited fixed value for continuous control,
+and it's close to where this run's own `temp` sat (0.27 at step 30k) just before the pathological
+collapse took hold, the same "paper precedent + our own run's early trajectory" logic already used
+to justify `initial_alpha=1.0`.
+
+**Not yet empirically confirmed** -- this is now the 5th distinct failure across 5 full runs
+(raw outlier domination -> QR-insufficient-at-scale -> alpha-collapse -> alpha-explosion ->
+actor-collapse-via-temp-decay), and every prior fix in this chain was mechanistically sound but
+still needed a real run to prove out (the alpha fix, for instance, genuinely solved the critic-
+divergence problem yet still shipped with this undiscovered actor-collapse issue underneath it).
+A validation run is the immediate next step; given the pattern so far, a full 100k-step run should
+be treated as still provisional until its backtest is inspected for state-dependent quoting
+behavior specifically (varying offsets across different inventory/market conditions), not just a
+converging loss curve or a superficially positive equity number.
+
 ## Downstream todo list (matches the dependency graph above)
 
 | Node | Item | Status |
@@ -1111,7 +1182,7 @@ run to prove out. A validation run is the immediate next step.
 | R | Resolution bridge (encoder embedding, 1s refresh / 70ms hold) | ✅ **Done, verified** — data-coverage gap fully closed, all 19 days × 3 coins confirmed |
 | P | Encoder-as-standalone benchmark | ✅ **Done** — backtest complete (2026-08-31, all 72 rows) and written up in Report 02 §8.6 (2026-09-05), recompiled clean. Finding: `kappa=0.5` gives BTC a modest genuine improvement (mean equity -$8.4 -> +$12.7, same 3/6 days profitable, magnitude shifted not day-count), but hurts ETH/SOL at any positive kappa, and `kappa=2` is catastrophic for all three coins (self-crossing, same mechanism as the infinite-horizon AS failure). A real, nuanced, coin-specific finding, not a clean win. |
 | H | RL training — primary (CQL + encoder) | 🔴 **Blocked on `[I]` being confirmed stable first** — shares the exact same pipeline/fixes as `[I]` below, but has never been run even once by design (deliberate staging: secondary agent piloted first since it's simpler and de-risks the shared plumbing) |
-| I | RL training — secondary (handcrafted-feature benchmark) | 🟡 **Training code built, currently on its 4th fix cycle** — pipeline runs end-to-end without crashing; found and fixed 9+ real bugs across the data/scaling/reward-formula/CQL-hyperparameter/backtest-measurement layers (see the dedicated writeups above); latest fix (fixed-alpha CQL, dual disabled) not yet run |
+| I | RL training — secondary (handcrafted-feature benchmark) | 🟡 **Training code built, currently on its 5th fix cycle** — pipeline runs end-to-end without crashing and 5th run's critic loss finally converged cleanly, but its actor collapsed to a state-independent constant action (fixed via disabling temperature auto-tuning, same pattern as the alpha fix); found and fixed 10+ real bugs across the data/scaling/reward-formula/CQL-hyperparameter/backtest-measurement layers (see the dedicated writeups above); latest fix not yet run |
 | J | Rolling walk-forward evaluation vs. AS benchmark (finite + infinite + encoder-standalone) | Blocked on H, I, P |
 | K | Volatility-regime behaviour section | Blocked on J |
 | L | Synthesis (ties back to Report 00/01 findings) | Blocked on K |

@@ -123,6 +123,36 @@ agent:
                            # a reasonable starting point, not assumed final (Report 02 Section 4:
                            # to be tuned on the validation folds like every other CQL hyperparameter
                            # once training is actually stable).
+  temp_learning_rate: 0    # disables SAC's entropy-temperature auto-tuning (d3rlpy's sac_impl.py:
+                           # `if temp_learning_rate > 0: create temp_optim else: None`, identical
+                           # mechanism to alpha_learning_rate above). The 2026-09-06/07 fixed-alpha
+                           # run was the first numerically stable one (critic_loss 9,454 -> 712,
+                           # monotonically decreasing) but its backtest was catastrophically broken
+                           # (BTC: 459,105 fills out of ~500K trades, final inventory 2,607 BTC) --
+                           # traced to the policy outputting a CONSTANT action regardless of state
+                           # or inventory (bid/ask offset identical, std ~1e-6, across every input
+                           # tried), which after max(0, action) clips to bid=ask=mid, so nearly
+                           # every real trade crosses one side. Root cause: `temp` (SAC's entropy
+                           # bonus weight, which is what keeps the actor exploring/differentiating
+                           # across states instead of collapsing to one fixed action) decayed
+                           # geometrically from 1.04 to 0.00047 over the run. Confirmed in
+                           # d3rlpy's sac_impl.py: temp is auto-tuned via the same kind of
+                           # Lagrangian dual as alpha, against a fixed target entropy of
+                           # -action_size (-2 here, the standard SAC default, Haarnoja et al. 2018)
+                           # -- our policy's entropy sat above that trivial target for the entire
+                           # run, so the dual had nothing to push back against and drove temp
+                           # toward 0 with no equilibrium, exactly the same failure shape as the
+                           # alpha explosion/collapse above. Every major SAC implementation (the
+                           # original paper's own Table 1, and e.g. stable-baselines3's `ent_coef`)
+                           # documents a fixed, non-auto-tuned temperature as the standard
+                           # alternative specifically for this kind of instability.
+  initial_temperature: 0.2 # fixed for the whole run once temp_learning_rate=0. 0.2 is the
+                           # original SAC paper's own commonly-cited fixed value for continuous
+                           # control (an alternative they report alongside auto-tuning, not a
+                           # number invented for this project), and also close to where our own
+                           # run's temp sat (0.27 at step 30k) before the pathological collapse
+                           # took hold -- the same "grounded in both the paper and our own run's
+                           # early trajectory" logic already used for initial_alpha above.
   weight_decay: 1.0e-4
   use_batch_norm: false
   # NOT adopted from CreditRL: n_epochs=20 (this project uses training.n_steps=100_000 gradient
