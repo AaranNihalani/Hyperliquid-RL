@@ -82,6 +82,28 @@ agent:
   # actual training code needed them -- adopted exactly, same "reuse CreditRL directly" logic
   # already applied to every other CQL hyperparameter above.
   n_critics: 2             # twin critics, as in the original SAC paper CQL is built on
+  activation: swish        # was an unset, implicit 'relu' (d3rlpy's own library default) through
+                           # the first 8 full runs. The 8th run's actor produced a fully
+                           # state-independent constant action even after fixing weight_decay
+                           # (previous section) and confirming the weights themselves were
+                           # healthy (abs_mean 0.06-0.10, not collapsed) -- inspecting the
+                           # encoder's own output directly (not just the final action) showed
+                           # every one of its 64 hidden units returned exactly 0.0 (mean, std, min,
+                           # max all 0.0) for all 3,000 genuinely different real observations
+                           # tried. This is dying ReLU: every unit's pre-activation went negative
+                           # for the whole input distribution, and since ReLU's gradient is
+                           # exactly zero there too, gradient descent can never revive a dead unit
+                           # -- once it happens, it's permanent for the rest of training. Applied
+                           # to both actor and critic encoders (they share this same architecture
+                           # spec): the critic's own Q-values looked suspiciously flat in an
+                           # earlier run too (attributed at the time to over-conservative fixed
+                           # alpha), consistent with the same mechanism possibly affecting it as
+                           # well, so there's no strong reason to fix only one network. `swish`
+                           # (x*sigmoid(x), d3rlpy's only non-ReLU option besides gelu/tanh) has a
+                           # small but genuinely non-zero gradient everywhere, including for
+                           # negative inputs, so a unit can't get permanently stuck at exactly
+                           # zero the way it can under plain ReLU -- the standard, well-documented
+                           # fix for this exact failure mode, not a re-guess at a hyperparameter.
   dropout_rate: 0.2
   action_scaler: min_max   # d3rlpy scaler name, applied to (bid_offset, ask_offset)
   scaler: min_max          # d3rlpy scaler name, applied to observations

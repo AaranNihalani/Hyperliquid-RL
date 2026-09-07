@@ -1269,6 +1269,51 @@ Pre-Training.pdf` (Nakamoto et al., 2023).
 full runs. A 7th run, with this alpha reversion plus the still-standing temp fix, is the next
 validation step.
 
+## Eighth full run: actor weights healthy but the whole encoder outputs exactly zero -- dying ReLU, fixed with swish (2026-09-07)
+
+The 8th run (previous section's actor `weight_decay=0` fix) trained with the same alpha
+trajectory as the 7th run (1.95 -> 0.80, still trending down, unaffected by the actor-only
+weight_decay change, as expected) and produced a much better-looking backtest: BTC's final
+inventory dropped from -875/-371 in the two previous runs to **-0.18**, and fills dropped from
+110-127K to 23,402. ETH stayed modestly positive ($155.00, 308 fills, 5.6 inventory). SOL was
+still fully inactive (0 fills, $0 equity).
+
+**Verified before declaring progress**: inspected the actor's saved weights directly -- healthy
+this time (abs_mean 0.06-0.10 across every layer, vs. the previous run's 0.001-0.002), confirming
+the weight_decay fix worked exactly as intended. But the action was *still* perfectly constant
+(`bid_offset=1.0590`, `ask_offset=1.0541`, std=0.0000) across BTC/ETH/SOL and every inventory
+level -- a third, distinct mechanism, not the same one just fixed.
+
+**Root cause, found by inspecting the encoder's own output** (not just the final action):
+`encoded.mean()=0.0, encoded.std()=0.0, encoded.min()=0.0, encoded.max()=0.0` -- literally every
+one of the 64 hidden units in the final encoder layer returned exactly zero, for all 3,000
+genuinely different real observations tried. This is dying ReLU: every unit's pre-activation
+landed negative for the whole input distribution, and since ReLU's own gradient is exactly zero
+there too, gradient descent can never revive a dead unit once it happens -- permanent for the
+rest of training. This explains why SOL had exactly 0 fills specifically: SOL's entire day only
+ranged $129.83-$137.80 (mean tick-to-tick move $0.007, max single move $0.23 all day) against the
+same constant ~$1.05 offset applied to every coin -- a quote that can never be reached given how
+little SOL actually moved, while the identical offset against BTC's ~$90k price is a ~0.001% move
+(near-constant crossing, 23,402 fills) and against ETH's price happened to land in between
+(comparable order of magnitude to the AS baseline, but coincidentally, not because the policy is
+coin-aware).
+
+**Fix**: `configs/base.yaml` gets an explicit `agent.activation: swish` (was an unset, implicit
+`'relu'`, d3rlpy's own library default, through all 8 runs so far), wired into both the actor's
+and critic's `VectorEncoderFactory` in `cql_trainer.py` -- applied to both networks, not just the
+actor, since the critic's own Q-values looked suspiciously flat in an earlier run too (previously
+attributed to over-conservative fixed alpha), consistent with the same mechanism possibly having
+affected it as well, and there being no strong evidence to treat the two networks differently.
+`swish` ($x \cdot \text{sigmoid}(x)$) has a small but genuinely non-zero gradient everywhere,
+including for negative inputs, so a unit can no longer get permanently stuck at exactly zero the
+way it can under plain ReLU -- d3rlpy's only non-ReLU options are `gelu`/`tanh`/`swish`/`none`/
+`geglu` (confirmed directly in its source, no `leaky_relu`); `swish` is the standard choice for
+this exact failure mode in the literature.
+
+**Not yet empirically confirmed** -- this is the 8th distinct failure across 8 full runs. A 9th
+run, with this activation fix plus the still-standing alpha/temp/actor-weight_decay fixes, is the
+next validation step.
+
 ## Downstream todo list (matches the dependency graph above)
 
 | Node | Item | Status |
@@ -1283,7 +1328,7 @@ validation step.
 | R | Resolution bridge (encoder embedding, 1s refresh / 70ms hold) | ✅ **Done, verified** — data-coverage gap fully closed, all 19 days × 3 coins confirmed |
 | P | Encoder-as-standalone benchmark | ✅ **Done** — backtest complete (2026-08-31, all 72 rows) and written up in Report 02 §8.6 (2026-09-05), recompiled clean. Finding: `kappa=0.5` gives BTC a modest genuine improvement (mean equity -$8.4 -> +$12.7, same 3/6 days profitable, magnitude shifted not day-count), but hurts ETH/SOL at any positive kappa, and `kappa=2` is catastrophic for all three coins (self-crossing, same mechanism as the infinite-horizon AS failure). A real, nuanced, coin-specific finding, not a clean win. |
 | H | RL training — primary (CQL + encoder) | 🔴 **Blocked on `[I]` being confirmed stable first** — shares the exact same pipeline/fixes as `[I]` below, but has never been run even once by design (deliberate staging: secondary agent piloted first since it's simpler and de-risks the shared plumbing) |
-| I | RL training — secondary (handcrafted-feature benchmark) | 🟡 **Training code built, currently on its 6th fix cycle** — pipeline runs end-to-end without crashing; 5th run's critic loss converged cleanly but the critic had actually collapsed to a near-constant function of state and action (over-conservative fixed alpha, a documented CQL failure mode per Cal-QL/ACL-QL), reverted to the Lagrangian dual with tau=10 (the CQL paper's own validated continuous-control value, misread earlier as a fixed-alpha precedent) plus a slower dual learning rate; temp fix from the 5th cycle kept, independent of alpha; found and fixed 11+ real bugs across the data/scaling/reward-formula/CQL-hyperparameter/backtest-measurement layers (see the dedicated writeups above); latest fix not yet run |
+| I | RL training — secondary (handcrafted-feature benchmark) | 🟡 **Training code built, currently on its 8th fix cycle** — pipeline runs end-to-end without crashing; successive runs fixed reward outliers, alpha collapse/explosion, temp decay, and actor weight collapse, each time exposing a further, previously-hidden problem underneath; 8th run's actor had healthy weights but a fully dead (all-zero-output) ReLU encoder, fixed via switching to swish activation for both actor and critic; found and fixed 12+ real bugs across the data/scaling/reward-formula/CQL-hyperparameter/backtest-measurement/network-architecture layers (see the dedicated writeups above); latest fix not yet run |
 | J | Rolling walk-forward evaluation vs. AS benchmark (finite + infinite + encoder-standalone) | Blocked on H, I, P |
 | K | Volatility-regime behaviour section | Blocked on J |
 | L | Synthesis (ties back to Report 00/01 findings) | Blocked on K |

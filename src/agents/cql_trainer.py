@@ -88,6 +88,7 @@ def build_cql_config(dataset: MDPDataset = None) -> CQLConfig:
     encoder_factory = VectorEncoderFactory(
         hidden_units=AGENT_CFG['hidden_dims'],
         dropout_rate=AGENT_CFG['dropout_rate'],
+        activation=AGENT_CFG['activation'],
     )
     # CreditRL uses a single learning rate for the critic only (Report 02's own explicit
     # simplification from CreditRL's 4 separate rates: actor/temp/alpha stay at d3rlpy's
