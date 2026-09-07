@@ -161,7 +161,27 @@ agent:
                            # run's temp sat (0.27 at step 30k) before the pathological collapse
                            # took hold -- the same "grounded in both the paper and our own run's
                            # early trajectory" logic already used for initial_alpha above.
-  weight_decay: 1.0e-4
+  critic_weight_decay: 1.0e-4  # CreditRL's value (Appendix B.1), kept -- confirmed healthy
+                           # directly: inspecting the 7th run's saved critic weights showed normal
+                           # magnitudes (abs_mean 0.04-0.16, up to 8 in places), nothing collapsed.
+  actor_weight_decay: 0    # was 1.0e-4 (same as critic, CreditRL's shared value) through the first
+                           # 7 full runs -- reverted to d3rlpy's own library default (AdamFactory's
+                           # weight_decay defaults to 0; confirmed in its source) after inspecting
+                           # the 7th run's saved ACTOR weights and finding every layer collapsed to
+                           # near-zero magnitude (abs_mean 0.001-0.002, vs. the critic's 0.04-0.16
+                           # under the identical 1e-4 penalty) -- explains why the actor kept
+                           # outputting a fully state-independent constant action across two
+                           # different CQL alpha regimes (fixed alpha, and the reinstated Lagrangian
+                           # dual): neither alpha nor temp was ever the cause of that specific
+                           # symptom. The actor's gradient is indirect (maximize the critic's
+                           # estimate for whatever action it outputs), much weaker and noisier than
+                           # the critic's own direct TD-regression signal, so the identical 1e-4
+                           # penalty that leaves the critic's weights healthy was enough to win
+                           # outright against the actor's weaker counter-signal over 100k steps.
+                           # CreditRL's 1e-4 was never separately validated for the actor specifically
+                           # -- carried over as one shared value alongside the critic's, untested for
+                           # whether it transfers to a domain where the actor's signal may be weaker/
+                           # noisier than CreditRL's own credit-pricing setup.
   use_batch_norm: false
   # NOT adopted from CreditRL: n_epochs=20 (this project uses training.n_steps=100_000 gradient
   # steps instead, since the per-fold dataset is orders of magnitude larger than CreditRL's);
