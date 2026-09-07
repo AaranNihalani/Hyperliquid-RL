@@ -1168,6 +1168,34 @@ be treated as still provisional until its backtest is inspected for state-depend
 behavior specifically (varying offsets across different inventory/market conditions), not just a
 converging loss curve or a superficially positive equity number.
 
+## GPU default fix -- every training run so far had been running on CPU (2026-09-07)
+
+While investigating why the fixed-alpha run (previous section) took ~21 hours, found that
+`train_pilot.py`'s `--device` flag defaulted to `'cpu'` unconditionally, ignoring
+`configs/base.yaml`'s own `experiment.device: cuda` -- that config key was never actually wired
+into this script. **Every CQL training run to date, across all 5 fix-cycle attempts, trained on
+CPU** despite two RTX 3090s on the same machine that were, at the time, mostly idle (running
+unrelated jobs from other users at 96-98% utilization on both GPUs, but with 12-19GB free on
+each -- checked directly via `nvidia-smi`).
+
+Measured directly with a short test run (500 steps, `--device cuda:0`): ~0.06-0.09s/step on GPU
+vs. ~0.6-1.1s/step on CPU, a **~10x speedup**, using under 400MB of GPU memory for this model (a
+tiny 4x64-unit MLP, batch size 256) -- comfortably within the 12-19GB free on either GPU, no
+memory-pressure risk confirmed before committing to a full run on it.
+
+**Fix**: `train_pilot.py`'s `--device` default now reads `configs/base.yaml`'s
+`experiment.device` (falling back to CPU only if CUDA is unavailable), matching the pattern
+already used by `encoder/pretrain.py`, rather than a second, silently-inconsistent hardcoded
+default. `--device` is still available as an explicit CLI override. `run_full_pipeline.sh`
+updated with a comment explaining the new default rather than needing an explicit flag.
+`as_encoder_signal.py`'s own separate, deliberate CPU choice (documented inline: avoids
+contending with other users' GPU memory for an inference-only workload already fast enough on
+CPU) was left untouched -- not the same bug, a different, already-justified tradeoff.
+
+A 6th full run was launched immediately with this fix plus the temp fix from the previous
+section (`--device cuda:0` explicit for this one run, to not depend on the fix having actually
+taken effect silently) -- in progress as of this writing.
+
 ## Downstream todo list (matches the dependency graph above)
 
 | Node | Item | Status |
