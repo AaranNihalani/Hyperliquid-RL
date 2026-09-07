@@ -1196,6 +1196,79 @@ A 6th full run was launched immediately with this fix plus the temp fix from the
 section (`--device cuda:0` explicit for this one run, to not depend on the fix having actually
 taken effect silently) -- in progress as of this writing.
 
+## Sixth full run's backtest exposed a collapsed critic, not just a collapsed actor -- alpha fix reverted after re-reading the CQL paper directly (2026-09-07)
+
+The GPU run with both the alpha and temp fixes (previous two sections) trained cleanly
+(critic_loss 8,176 -> 477 over 100k steps, alpha=1.0 and temp=0.2 both held exactly fixed, zero
+drift) in 5,975.9s (~1h40m, vs. ~21h on CPU). But its backtest was bad across all three coins in
+three different-looking ways: BTC catastrophic (-$1,175,006.06 equity, 110,881 fills, -874.97
+final inventory), ETH badly negative (-$1,055.98, 394 fills, -20.20 inventory), SOL completely
+inactive (0 fills, $0 equity all day).
+
+**Root cause, confirmed by inspecting the policy's raw output directly**: the actor was still
+outputting a fully constant action -- `bid_offset=1.2216`, `ask_offset=0.8374`, identical across
+BTC/ETH/SOL and every inventory level tried. The temp fix (previous section) did not fix the
+actor-collapse problem; it only stopped `temp` from decaying. The three different-looking
+backtest failures are the SAME bug interacting differently with each coin's price scale: the same
+fixed *dollar* offset is a ~0% relative spread against BTC's $90k+ price (near-continuous
+crossing -> catastrophic fills) and a huge relative spread against SOL's ~$130 price (never
+crossed -> 0 fills) -- not evidence of three separate bugs.
+
+Going one level deeper: queried the critic directly, sweeping the action from -5 to +5 at a fixed
+real state, and separately querying 10 different real states at a fixed action. **Q(s,a) came
+back identical (3.2882) in both sweeps.** The critic itself had collapsed to a near-constant
+function of everything, not just the actor riding on top of a healthy critic (as in the previous
+section's diagnosis). With no gradient signal distinguishing any action from any other, the actor
+settling on one arbitrary fixed action is the inevitable consequence, not an independent bug.
+
+**Researched whether this is a known CQL pathology before proposing anything**: Cal-QL (Nakamoto
+et al., 2023) and ACL-QL (2024) both document that a conservatism weight held fixed and too large
+for the domain collapses/flattens the Q-function's ability to differentiate actions -- exactly
+what was found here. This directly implicated the previous section's fix: disabling the
+Lagrangian dual and fixing `alpha=1.0` applied CQL's full, undiminished conservative penalty from
+step 1 for the entire run, with nothing to back it off if that turned out to be too strong.
+
+**Re-read the CQL paper's own appendix directly** ("Choice of alpha", Kumar et al., 2020) rather
+than continue reasoning from a paraphrase, and found the earlier justification for abandoning the
+dual (and the corresponding Report 02 claim) was a misreading: the paper's OWN main D4RL Gym
+MuJoCo results use the **Lagrangian variant with tau=10.0**, and state it "outperforms the version
+with a fixed alpha on the gym-MuJoCo D4RL benchmarks" -- fixed alpha in their experiments is used
+only for Atari (discrete actions, data-scarcity regime), never continuous control. This means:
+1. tau=10.0 (the ORIGINAL library default this project moved away from) is the paper's own
+   validated value for exactly this project's kind of domain, not an uncalibrated default as
+   previously described.
+2. This is independently corroborated by this project's own data: both the tau=0 run and the
+   original tau=10 run showed the raw OOD-vs-data gap naturally settling around 9.6-10.8,
+   regardless of alpha's very different magnitude in each ((1.39-27,271) vs. gradually shrinking
+   toward 0) -- two different alpha regimes on the same critic/data pointing at the same number
+   the paper arrived at independently.
+3. Re-reading the original tau=10 run's own trajectory (conservative_loss: -29.1 at step 10k ->
+   +0.008 at step 100k) shows alpha wasn't stuck in a stable collapse -- it was still visibly
+   converging toward this exact equilibrium when the 100k-step budget ran out. Ending near 0 was
+   a mid-convergence snapshot, misread at the time as a terminal failure.
+
+**Fix**: reinstated the Lagrangian dual. `configs/base.yaml`: `alpha_threshold` back to `10`
+(from 0); `alpha_learning_rate` set to `1e-5` (re-enabled, and lower than d3rlpy's own default
+`1e-4`) specifically to slow the dual's early-training response, since the critic starts
+essentially undifferentiated at step 0 and the gap is artificially low early on regardless of the
+true long-run equilibrium -- a slower dual should track the gap's real trajectory rather than
+overreact to its noisy start; `initial_alpha` raised from `1.0` to `2.0` to start closer to the
+expected equilibrium and shorten the distance (and therefore overshoot risk) the now-slower dual
+has to travel. The `temp` fix from the previous section is unaffected and kept as-is -- that
+diagnosis (entropy target trivially satisfied, dual has no equilibrium) is independent of the
+alpha mechanism.
+
+Report 02's CQL-deviation paragraph rewritten to correct the earlier (wrong) claim about the
+paper's MuJoCo precedent and narrate the full alpha saga honesty, recompiled, zero broken
+references. Three papers pulled into `papers/` for direct reference rather than working from
+paraphrases: `Conservative Q-Learning for Offline RL.pdf` (Kumar et al., 2020), `Soft Actor-Critic
+Algorithms and Applications.pdf` (Haarnoja et al., 2018), `Cal-QL Calibrated Offline RL
+Pre-Training.pdf` (Nakamoto et al., 2023).
+
+**Not yet empirically confirmed** -- this is the 6th distinct training-pipeline failure across 6
+full runs. A 7th run, with this alpha reversion plus the still-standing temp fix, is the next
+validation step.
+
 ## Downstream todo list (matches the dependency graph above)
 
 | Node | Item | Status |
@@ -1210,7 +1283,7 @@ taken effect silently) -- in progress as of this writing.
 | R | Resolution bridge (encoder embedding, 1s refresh / 70ms hold) | ✅ **Done, verified** — data-coverage gap fully closed, all 19 days × 3 coins confirmed |
 | P | Encoder-as-standalone benchmark | ✅ **Done** — backtest complete (2026-08-31, all 72 rows) and written up in Report 02 §8.6 (2026-09-05), recompiled clean. Finding: `kappa=0.5` gives BTC a modest genuine improvement (mean equity -$8.4 -> +$12.7, same 3/6 days profitable, magnitude shifted not day-count), but hurts ETH/SOL at any positive kappa, and `kappa=2` is catastrophic for all three coins (self-crossing, same mechanism as the infinite-horizon AS failure). A real, nuanced, coin-specific finding, not a clean win. |
 | H | RL training — primary (CQL + encoder) | 🔴 **Blocked on `[I]` being confirmed stable first** — shares the exact same pipeline/fixes as `[I]` below, but has never been run even once by design (deliberate staging: secondary agent piloted first since it's simpler and de-risks the shared plumbing) |
-| I | RL training — secondary (handcrafted-feature benchmark) | 🟡 **Training code built, currently on its 5th fix cycle** — pipeline runs end-to-end without crashing and 5th run's critic loss finally converged cleanly, but its actor collapsed to a state-independent constant action (fixed via disabling temperature auto-tuning, same pattern as the alpha fix); found and fixed 10+ real bugs across the data/scaling/reward-formula/CQL-hyperparameter/backtest-measurement layers (see the dedicated writeups above); latest fix not yet run |
+| I | RL training — secondary (handcrafted-feature benchmark) | 🟡 **Training code built, currently on its 6th fix cycle** — pipeline runs end-to-end without crashing; 5th run's critic loss converged cleanly but the critic had actually collapsed to a near-constant function of state and action (over-conservative fixed alpha, a documented CQL failure mode per Cal-QL/ACL-QL), reverted to the Lagrangian dual with tau=10 (the CQL paper's own validated continuous-control value, misread earlier as a fixed-alpha precedent) plus a slower dual learning rate; temp fix from the 5th cycle kept, independent of alpha; found and fixed 11+ real bugs across the data/scaling/reward-formula/CQL-hyperparameter/backtest-measurement layers (see the dedicated writeups above); latest fix not yet run |
 | J | Rolling walk-forward evaluation vs. AS benchmark (finite + infinite + encoder-standalone) | Blocked on H, I, P |
 | K | Volatility-regime behaviour section | Blocked on J |
 | L | Synthesis (ties back to Report 00/01 findings) | Blocked on K |

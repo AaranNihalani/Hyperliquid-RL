@@ -87,42 +87,50 @@ agent:
   scaler: min_max          # d3rlpy scaler name, applied to observations
   reward_scaler: min_max   # d3rlpy scaler name, applied to the reward column
   n_action_samples: 10     # actions sampled per state for the CQL log-sum-exp regularization term
-  alpha_threshold: 0       # Lagrangian dual threshold (tau). NOW INERT -- see alpha_learning_rate
-                           # below, which disables the dual entirely. Left here (rather than
-                           # deleted) as a record of why the auto-tuned Lagrange variant doesn't
-                           # work for this domain: tau=10 (CreditRL/library default) let alpha
-                           # collapse to ~0 (REVISION_PLAN.md, 2026-09-03/05); the "fix" of tau=0
-                           # then caused alpha to explode instead (1.39 -> 27,271 over 100k steps,
-                           # 2026-09-05/06 run) -- reconstructing the raw OOD-vs-data Q gap from
-                           # the logged conservative_loss/alpha showed it sits flat around ~10 for
-                           # the ENTIRE run regardless of how large alpha gets (10.8 at step 10k,
-                           # 9.6 at step 100k), i.e. this critic has a real, non-zero achievable
-                           # floor on that gap that no amount of penalty pressure closes. Any
-                           # tau below ~10 is therefore structurally unreachable -> alpha has no
-                           # equilibrium -> runaway, and any tau picked analytically (10, 0, or
-                           # anything else) is just guessing at a number that depends on this
-                           # specific critic/data, exactly what the Lagrange variant is supposed
-                           # to avoid needing. Abandoned in favor of the fixed-alpha variant below.
-  alpha_learning_rate: 0   # 0 disables the Lagrangian dual optimizer entirely (confirmed in
-                           # d3rlpy's cql.py: `if alpha_learning_rate > 0: create alpha_optim else:
-                           # alpha_optim = None`, so update_alpha is never called and alpha stays
-                           # fixed at initial_alpha for the whole run) -- this is the original CQL
-                           # paper's (Kumar et al. 2020) OTHER variant, "CQL(H) fixed alpha", which
-                           # their own reference implementation uses for dense-reward domains
-                           # (MuJoCo) rather than the auto-tuned Lagrange variant they reserve for
-                           # sparse-reward domains (AntMaze) where a good fixed alpha is hard to
-                           # guess in advance. Our per-tick reward is dense, like MuJoCo, so this
-                           # is the variant the paper's own precedent points to -- not an ad hoc
-                           # workaround for the tau-guessing problem above.
-  initial_alpha: 1.0       # with the dual disabled, this is now the FIXED conservatism weight for
-                           # the entire run (previously just the starting point before auto-tuning
-                           # took over). Effective total penalty = initial_alpha * cql_alpha
-                           # (conservative_weight, 5.0) = 5.0, applied constantly -- similar order
-                           # of magnitude to the (stable) very start of the diverging 2026-09-05/06
-                           # run (alpha=1.39 at step 10k) before the runaway took hold, so this is
-                           # a reasonable starting point, not assumed final (Report 02 Section 4:
-                           # to be tuned on the validation folds like every other CQL hyperparameter
-                           # once training is actually stable).
+  alpha_threshold: 10      # Lagrangian dual threshold (tau) -- REINSTATED (2026-09-07) after the
+                           # fixed-alpha variant below was tried and failed differently: disabling
+                           # the dual and fixing alpha=1.0 for the whole run (2026-09-06/07) gave
+                           # the first numerically stable critic_loss curve ever seen, but the
+                           # critic had actually collapsed to a near-constant function of BOTH
+                           # state and action (Q(s,a) identical to 4 decimal places across 10 real
+                           # states and actions swept from -5 to +5) -- a textbook symptom of an
+                           # over-conservative, un-adapted penalty applied at full strength for the
+                           # entire run, documented independently as a known CQL failure mode by
+                           # Cal-QL (Nakamoto et al., 2023) and ACL-QL (2024): a fixed conservatism
+                           # weight that's too large for the domain flattens the Q-function's
+                           # ability to differentiate actions at all, rather than a fixed weight
+                           # being a safe, guess-free alternative.
+                           # Re-read the CQL paper's own appendix (Kumar et al., 2020, "Choice of
+                           # alpha") directly rather than re-guess: it states plainly that their
+                           # MAIN D4RL Gym MuJoCo results use the LAGRANGE variant with tau=10.0
+                           # (not a fixed alpha -- that claim in an earlier version of this comment
+                           # and of Report 02 was a misreading, corrected here), and that Lagrange
+                           # "outperforms the version with a fixed alpha on the gym-MuJoCo D4RL
+                           # benchmarks". Fixed alpha in that paper is used ONLY for Atari (discrete
+                           # actions, data-scarcity regime), not continuous control -- not our
+                           # domain. tau=10.0 is therefore not a re-guess: it is the paper's own
+                           # validated choice for exactly our kind of domain (continuous control),
+                           # independently corroborated by our own data -- BOTH the tau=0 run and
+                           # the original tau=10 run showed the raw OOD-vs-data Q gap naturally
+                           # settling around ~9.6-10.8 regardless of alpha's magnitude, i.e. two
+                           # different alpha regimes on our own critic/data pointed at the same
+                           # number the paper arrived at independently. Re-reading the original
+                           # tau=10 run's own trajectory (conservative_loss: -29.1 at step 10k ->
+                           # +0.008 at step 100k) shows alpha wasn't stuck collapsed -- it was still
+                           # converging toward this exact equilibrium when the 100k-step budget ran
+                           # out; ending near 0 was a mid-convergence snapshot, not a stable failure.
+  alpha_learning_rate: 1.0e-5  # dual RE-ENABLED (was 0). Set below d3rlpy's own default (1e-4),
+                           # slower than the original tau=10 run used, specifically to reduce the
+                           # early-training overshoot that dragged alpha down before the raw gap had
+                           # a chance to rise toward its natural ~10 floor (the critic starts
+                           # essentially undifferentiated at step 0, so the gap is artificially low
+                           # early on regardless of the true long-run equilibrium) -- gives the dual
+                           # more steps to react to the gap's true value rather than reacting hard
+                           # to its noisy early-training trajectory.
+  initial_alpha: 2.0       # raised from 1.0 (was the fixed-alpha run's constant value, no longer
+                           # applicable) to start closer to the expected equilibrium under tau=10,
+                           # shortening the distance -- and therefore the overshoot risk -- the
+                           # slowed-down dual above has to travel before stabilizing.
   temp_learning_rate: 0    # disables SAC's entropy-temperature auto-tuning (d3rlpy's sac_impl.py:
                            # `if temp_learning_rate > 0: create temp_optim else: None`, identical
                            # mechanism to alpha_learning_rate above). The 2026-09-06/07 fixed-alpha
