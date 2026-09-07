@@ -24,6 +24,8 @@ REPO = Path(__file__).resolve().parent.parent.parent.parent
 sys.path.insert(0, str(REPO))
 
 import pandas as pd
+import torch
+import yaml
 
 from src.agents.rl_dataset import build_mdp_dataset
 from src.agents.cql_trainer import build_cql_config
@@ -31,6 +33,18 @@ from src.research.rl.backtest_policy import run_policy_backtest
 
 MANIFEST = REPO / 'data' / 'processed' / 'rolling_fold_manifest.parquet'
 CHECKPOINT_DIR = REPO / 'experiments'
+
+# Same source of truth and CUDA-availability fallback as encoder/pretrain.py's DEVICE, rather than
+# a second, independent hardcoded default: this script previously defaulted --device to 'cpu'
+# unconditionally, silently ignoring configs/base.yaml's experiment.device: cuda. That meant every
+# CQL training run (including all 5 of the [I] pilot's fix-cycle runs) trained on CPU despite two
+# largely-idle GPUs sitting on the same machine -- confirmed via a direct CPU-vs-GPU timing test
+# (2026-09-07): ~0.6-1.1s/step on CPU vs ~0.06s/step on GPU (~10x), for a model this small (a
+# 4x64-unit MLP, batch size 256) using under 400MB of GPU memory. A CLI default is still exposed
+# (not just relying on the config) so a specific run can still force CPU without editing the
+# config, but the default now actually reflects the project's own stated device intent.
+_CFG = yaml.safe_load(open(REPO / 'configs' / 'base.yaml'))
+DEFAULT_DEVICE = _CFG['experiment']['device'] if torch.cuda.is_available() else 'cpu'
 
 
 def log(msg):
@@ -46,7 +60,7 @@ def main():
     p.add_argument('--max-trades', type=int, default=None,
                     help='cap on trades processed per backtest day (pilot/sanity-check use -- '
                          'each trade is a full policy forward pass, ~500K trades/day otherwise)')
-    p.add_argument('--device', default='cpu')
+    p.add_argument('--device', default=DEFAULT_DEVICE)
     args = p.parse_args()
 
     encoder, get_size_scaler = None, None
