@@ -55,12 +55,30 @@ def _robust_bounds(values: np.ndarray) -> tuple:
     Zero/near-zero IQR (e.g. one-hot calendar columns for an hour/day that never occurs within a
     single fold's 3-day window) is guarded by UNDERFLOW_FLOOR rather than dividing by ~0, the
     same class of bug that crashed the very first real training step with a NaN policy output
-    before this was caught."""
+    before this was caught.
+
+    A near-zero IQR is guarded, but NOT by flooring it and proceeding with median +- tiny-IQR
+    bounds (2026-09-07 fix): that gives a real, heavy-tailed feature like recent_return a
+    laughably narrow window (+-3e-6, confirmed directly on a real run) when its middle 50% happens
+    to cluster tightly (most per-tick returns are ~0) even though its actual range is ~130x wider
+    (+-4e-4) -- any real, entirely typical value then blows up catastrophically once scaled
+    through that near-zero denominator, which was the confirmed root cause of the extreme
+    activations/action-collapse seen in the first swish-activation run (encoder output up to 1400,
+    oscillating between that and total collapse). For a column whose IQR degenerates like this,
+    its own observed min/max is the correct bound, not a median-centered window that only captures
+    the typical middle 50% -- harmless for a genuinely constant column (a one-hot bin that never
+    fires within a fold), whose min equals its max anyway and falls through to the flat-column
+    guard below exactly as before."""
     median = np.median(values, axis=0)
     q1, q3 = np.percentile(values, 25, axis=0), np.percentile(values, 75, axis=0)
-    iqr = np.maximum(q3 - q1, UNDERFLOW_FLOOR)
-    lo = median - ROBUST_K * iqr
-    hi = median + ROBUST_K * iqr
+    iqr = q3 - q1
+    degenerate = iqr < UNDERFLOW_FLOOR
+    lo = median - ROBUST_K * np.maximum(iqr, UNDERFLOW_FLOOR)
+    hi = median + ROBUST_K * np.maximum(iqr, UNDERFLOW_FLOOR)
+    obs_min = values.min(axis=0)
+    obs_max = values.max(axis=0)
+    lo[degenerate] = obs_min[degenerate]
+    hi[degenerate] = obs_max[degenerate]
     flat = hi <= lo
     hi = hi.copy()
     hi[flat] = lo[flat] + UNDERFLOW_FLOOR
