@@ -1354,6 +1354,70 @@ to touch it further).
 specifically to check the critic's weight norms stay bounded before committing another ~1.5-2
 hour full run to an unvalidated new mechanism -- in progress as of this writing.
 
+## Gradient clipping insufficient; the 10th run's genuine progress exposed a state-design gap, not a training bug -- action space switched from dollar offsets to bps-of-mid (2026-09-08)
+
+The 10th run (gradient clipping, previous section) diverged even more severely than before:
+`critic_loss` reached -1.9 to -2.05 trillion by steps 80k-90k (vs. billions in the run that
+motivated adding clipping), confirming clipping alone doesn't fix this -- it bounds the size of
+any single gradient update, but can't prevent many small, correctly-clipped updates from
+compounding into a huge drift over 100,000 steps if there's a persistent, systematic bias, which
+is a different problem than clipping is designed to solve. **However**, querying the final
+checkpoint's actual Q(s,a) on real data returned small, sane values (~-0.0003 to -0.0005) --
+strong evidence the astronomical training-time loss numbers are a numerical artifact of the CQL
+conservative-penalty's log-sum-exp computation (exponentiating even moderately-sized Q-values can
+overflow well before the underlying quantity is actually unreasonable) rather than proof the
+trained model is meaningless.
+
+**Checking the actual policy output confirmed real progress**: for the first time across 10 runs,
+the actor's bid/ask offsets genuinely varied with inventory -- a ~10-unit swing between flat and a
++/-5 position, on all three coins, non-trivial relative to the tiny within-inventory-level std
+(0.02-0.5). This is the market-making skew behavior the whole exercise is meant to produce.
+
+**But offsets were nearly identical in absolute dollar terms across BTC/ETH/SOL** (all in the
+35-64 range), which is catastrophic given the ~700x price-scale gap between them: proportionally
+near-zero on BTC (16,854 fills, near-continuous crossing) and proportionally enormous on SOL (0
+fills, never once reached). Traced this to the actual state design, not a training bug: the
+"secondary" agent's observation (Report 02) is `[recent_vol, recent_intensity, recent_return]`
+plus inventory/time/calendar/vol-regime -- it never includes `mid` or any other price-scale
+signal, so there is no way, even with perfect training, for this policy to know which coin it's
+quoting. Every previous fix in this file was a bug in the training *mechanics*; this is a gap in
+the state/action *design* that no amount of further training-dynamics debugging would close.
+
+**Options considered** (put to the user for a decision rather than picked unilaterally, given
+this is a design choice, not a bug fix): (A) add `mid` to the observation and hope the network
+learns to condition on it; (B) change the action space to a spread relative to mid (basis points)
+instead of raw dollars, converting to dollars only at the point a quote is actually constructed;
+(C) train a separate policy per coin; (D) a full relative-unit rework of P&L/reward terms too.
+**Chose (B)**: matches the convention the AS benchmark itself already uses throughout Report 02
+(reservation-price deltas are relative to mid, not absolute dollars) rather than inventing a new
+one, and fixes the failure mode by construction (the same learned bps value is automatically the
+right proportional spread on every coin) rather than hoping the network infers the right scaling
+from a raw price feature (A) or giving up on a single generalized cross-coin policy (C).
+
+**Implementation**: `episode_construction_full.py`'s action-label computation changed from
+`bid_offset = mid - own_bid` (dollars) to `bid_offset = (mid - own_bid) / mid * 10000` (basis
+points; ask_offset symmetric) -- basis points rather than a raw fraction (~0.0007) specifically to
+avoid reintroducing a near-zero-magnitude column at risk of the same degenerate-IQR scaler bug
+fixed 2026-09-07. `backtest_policy.py`'s quote-construction step updated to convert the policy's
+bps output back to a dollar offset using the CURRENT mid at that point in the backtest (`bid =
+mid - bps/10000*mid`), since the same bps value corresponds to a different dollar amount as price
+moves through the day. No change needed to `rl_dataset.py` (reads whatever units the episode
+columns are already in), the reward computation (`trading_pnl`/`holding_pnl` come from actual
+fills, never from `bid_offset`/`ask_offset`), or the scaler machinery (`_robust_bounds` refits
+from whatever units the action data is actually in).
+
+**Verified directly on real, already-existing data before touching the pipeline further**:
+applying the same bps conversion post-hoc to the OLD (dollar-unit) episode files' real
+`bid_offset` values showed the fix does what's intended -- BTC/ETH/SOL's old dollar-mean offsets
+spanned two orders of magnitude (-16.33, 4.19, 0.13), while the same data in bps terms lands in a
+comparable single-to-low-double-digit range across all three (-1.78, 12.97, 9.79).
+
+**Not yet run** -- this requires a full corpus rebuild (Stage 1, `episode_construction_full.py`,
+~2 hours) since `bid_offset`/`ask_offset` are baked into the per-hour episode parquet files, every
+existing file is now stale under the new definition. Held pending explicit sign-off before
+launching either the rebuild or the subsequent training run, given the time cost (~4 hours total)
+and this project's track record of further hidden issues surfacing at each stage.
+
 ## Downstream todo list (matches the dependency graph above)
 
 | Node | Item | Status |
@@ -1368,7 +1432,7 @@ hour full run to an unvalidated new mechanism -- in progress as of this writing.
 | R | Resolution bridge (encoder embedding, 1s refresh / 70ms hold) | ✅ **Done, verified** — data-coverage gap fully closed, all 19 days × 3 coins confirmed |
 | P | Encoder-as-standalone benchmark | ✅ **Done** — backtest complete (2026-08-31, all 72 rows) and written up in Report 02 §8.6 (2026-09-05), recompiled clean. Finding: `kappa=0.5` gives BTC a modest genuine improvement (mean equity -$8.4 -> +$12.7, same 3/6 days profitable, magnitude shifted not day-count), but hurts ETH/SOL at any positive kappa, and `kappa=2` is catastrophic for all three coins (self-crossing, same mechanism as the infinite-horizon AS failure). A real, nuanced, coin-specific finding, not a clean win. |
 | H | RL training — primary (CQL + encoder) | 🔴 **Blocked on `[I]` being confirmed stable first** — shares the exact same pipeline/fixes as `[I]` below, but has never been run even once by design (deliberate staging: secondary agent piloted first since it's simpler and de-risks the shared plumbing) |
-| I | RL training — secondary (handcrafted-feature benchmark) | 🟡 **Training code built, currently on its 10th fix cycle** — pipeline runs end-to-end without crashing; successive runs fixed reward outliers, alpha collapse/explosion, temp decay, actor weight collapse, a dead-ReLU encoder, and a degenerate observation-scaler column, each time exposing a further, previously-hidden problem underneath; fixing the scaler bug itself exposed a critic divergence (removed an accidental, unintended stabilizing effect of the old bug), now addressed with gradient-norm clipping on the critic optimizer; found and fixed 14+ real bugs across the data/scaling/reward-formula/CQL-hyperparameter/backtest-measurement/network-architecture layers (see the dedicated writeups above); latest fix currently in a short smoke test, full run not yet launched |
+| I | RL training — secondary (handcrafted-feature benchmark) | 🟡 **Training code built; gradient clipping (10th fix) insufficient, but its run showed genuine inventory-based state-dependence for the first time** — the remaining problem (near-identical dollar offsets across BTC/ETH/SOL) was traced to a state/action-DESIGN gap, not a training bug: no price-scale signal in the observation. Action space switched from dollar offsets to basis-points-of-mid (matches the AS benchmark's own convention), verified on real data to normalize scale across coins; requires a full corpus rebuild (~2h) before the next run, held pending sign-off; found and fixed 15+ real bugs/gaps across the data/scaling/reward-formula/CQL-hyperparameter/backtest-measurement/network-architecture/state-design layers (see the dedicated writeups above) |
 | J | Rolling walk-forward evaluation vs. AS benchmark (finite + infinite + encoder-standalone) | Blocked on H, I, P |
 | K | Volatility-regime behaviour section | Blocked on J |
 | L | Synthesis (ties back to Report 00/01 findings) | Blocked on K |

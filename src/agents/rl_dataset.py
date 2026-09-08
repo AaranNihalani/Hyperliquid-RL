@@ -114,10 +114,14 @@ def build_mdp_dataset(fold_id: int, split: str, mode: str, max_files: int = 40, 
     rewards = np.concatenate(all_rew, axis=0)
     terminals = np.concatenate(all_term, axis=0)
 
-    # action_space passed explicitly rather than left to d3rlpy's auto-detection: BTC's
-    # bid_offset/ask_offset are frequently exact whole-dollar values (tick-size artifact at
-    # BTC's price scale), which fools d3rlpy's "are all actions integer-valued" heuristic into
-    # classifying this genuinely continuous 2-dim action space as discrete with an absurd
-    # cardinality (confirmed: it inferred action_size=3750 on a real fold's data before this fix).
+    # action_space passed explicitly rather than left to d3rlpy's auto-detection: originally
+    # needed because BTC's bid_offset/ask_offset (then raw dollars) were frequently exact
+    # whole-dollar values (a tick-size artifact at BTC's price scale), fooling d3rlpy's "are all
+    # actions integer-valued" heuristic into classifying this genuinely continuous 2-dim action
+    # space as discrete with an absurd cardinality (confirmed: it inferred action_size=3750 on a
+    # real fold's data before this fix). Actions are now in basis points of mid (2026-09-08, see
+    # episode_construction_full.py), which no longer lands on exact integers this way, but the
+    # explicit action_space is kept regardless -- still correct, and removes any dependence on
+    # this heuristic behaving itself under a different unit change in the future.
     return MDPDataset(observations=observations, actions=actions, rewards=rewards,
                        terminals=terminals, action_space=ActionSpace.CONTINUOUS, action_size=2)

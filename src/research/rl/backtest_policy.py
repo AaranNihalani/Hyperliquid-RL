@@ -181,7 +181,12 @@ def run_policy_backtest(policy, date: str, coin: str, mode: str, encoder=None,
 
         for j in range(i, end):
             action = actions[j - i]
-            bid_offset, ask_offset = max(0.0, float(action[0])), max(0.0, float(action[1]))
+            # Policy output is in basis points of mid (2026-09-08 fix, see
+            # episode_construction_full.py), not raw dollars -- convert using the CURRENT mid at
+            # this point in the backtest, since the same bps value corresponds to a different
+            # dollar amount as price moves through the day.
+            bid_offset_bps, ask_offset_bps = max(0.0, float(action[0])), max(0.0, float(action[1]))
+            bid_offset, ask_offset = bid_offset_bps / 10000 * mid, ask_offset_bps / 10000 * mid
             bid, ask = mid - bid_offset, mid + ask_offset
             px = prices[j]
 

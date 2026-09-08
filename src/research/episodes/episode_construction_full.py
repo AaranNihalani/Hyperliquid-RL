@@ -284,8 +284,21 @@ def process_day_coin(date, coin, tick_ms=None, hour_range=None):
         ep['dow'] = ticks.dayofweek
         ep['vol_regime'] = pd.cut(ep['recent_vol'], [-np.inf, lo_cut, hi_cut, np.inf],
                                    labels=[0, 1, 2]).astype(float)
-        ep['bid_offset'] = ep['mid'] - own_bid
-        ep['ask_offset'] = own_ask - ep['mid']
+        # In basis points of mid, not raw dollars (2026-09-08 fix): a raw-dollar action space
+        # gives BTC/ETH/SOL wildly different absolute scales (~700x apart) with nothing in the
+        # observation to tell the policy which coin it's quoting (Report 02's state design has no
+        # price-level feature) -- confirmed directly as the cause of a trained policy that varied
+        # sensibly with inventory but produced nearly identical dollar offsets across all three
+        # coins, catastrophic on BTC (near-zero relative spread, constant crossing) and inert on
+        # SOL (huge relative spread, zero fills all day) for the same underlying reason. A spread
+        # relative to mid is also the convention the AS benchmark itself already uses (delta is
+        # relative to the reservation price, not an absolute dollar amount) -- this isn't a new
+        # convention invented for this fix, it matches the benchmark already used throughout
+        # Report 02. Basis points rather than a raw fraction (~0.0007) keeps this column's numeric
+        # scale comparable to the other observation features, avoiding the kind of near-zero-
+        # magnitude column that caused the degenerate-IQR scaler bug fixed 2026-09-07.
+        ep['bid_offset'] = (ep['mid'] - own_bid) / ep['mid'] * 10000
+        ep['ask_offset'] = (own_ask - ep['mid']) / ep['mid'] * 10000
         ep['quoted_spread'] = own_ask - own_bid
         ep['trading_pnl'] = fills['trading_pnl'].values
         ep['holding_pnl'] = (ep.groupby(hour_block)['inventory'].shift(1).fillna(0)
