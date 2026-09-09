@@ -1479,6 +1479,48 @@ calibration mechanism is actually active, not silently falling back to plain CQL
 correct under the bps fix) doesn't need rebuilding again, only a new training run (~1h50m +
 backtest).
 
+## Plain Cal-QL insufficient -- its calibration only covers part of the conservative penalty, extended to cover the rest (2026-09-09)
+
+Ran the Cal-QL switch (previous section). One genuine, real improvement: `actor_loss`, which
+oscillated wildly under plain CQL (-4,380 at one checkpoint, -965 at another), stayed smooth and
+stable throughout (settling at ~-0.27 from step 20k onward). But `critic_loss`/`conservative_loss`
+still diverged almost identically to the pre-Cal-QL run: -988B by step 80k (vs. -772B on the
+equivalent CQL run at the same step) -- Cal-QL alone did not fix the underlying problem.
+
+**Diagnosed by re-reading d3rlpy's actual computation, not by guessing again.** CQL's conservative
+penalty combines three components into one log-sum-exp: two policy-sampled terms
+(`policy_values_t`, `policy_values_tp1`) and one uniformly-random-action term (`random_values`,
+the critic evaluated on actions sampled uniformly across the whole action range).
+`CalQLImpl._compute_policy_is_values` -- the ONLY method Cal-QL overrides -- floors the two policy
+terms at the dataset's own empirical return (`max(Q, V(s))`). It never touches
+`_compute_random_is_values`. That term stays completely uncalibrated in d3rlpy's own
+implementation. Since the actor trains against the (now-calibrated) policy terms and its loss
+genuinely stabilized, while the critic's loss (which incorporates the still-uncalibrated random
+term) kept diverging almost unchanged, the random-action term is the strongly-implicated remaining
+source: the critic evaluated on far-out-of-distribution random actions apparently still
+extrapolates to unboundedly extreme values, exactly what Cal-QL's calibration principle is meant
+to prevent, just not wired up to this code path.
+
+**Fix**: `src/agents/full_cal_ql.py`, a new module defining `FullyCalibratedQLImpl` (subclasses
+d3rlpy's `CalQLImpl`, overriding `_compute_conservative_loss` to also floor `random_values` at the
+same `returns_to_go` used for the policy terms -- confirmed the broadcasting is identical:
+`returns_to_go` is `(batch, 1)`, `random_values` is `(n_critics, batch, n_action_samples)`, and
+`torch.maximum` left-pads `returns_to_go` to `(1, batch, 1)` the same way it already does for the
+policy terms) and `FullyCalibratedQLConfig`/`FullyCalibratedQL` (thin subclasses of d3rlpy's
+`CalQLConfig`/`CalQL`, reusing its entire construction and reassigning the built impl's class in
+place -- safe since the new impl class adds no `__init__`-time state, only the one overridden
+method). This is the identical, published Cal-QL formula applied to a gap in one library's
+implementation of it, not a new invention. `cql_trainer.py` now builds
+`FullyCalibratedQLConfig` instead of `CalQLConfig`.
+
+**Verified before committing to a full run**: a synthetic-data smoke test (5,000 random
+transitions, 5 gradient steps) confirmed the impl class correctly swaps to
+`FullyCalibratedQLImpl` after `build_with_dataset`, and a real training step executes without any
+shape/broadcasting error.
+
+**Not yet run at full scale** -- pending explicit sign-off. No corpus rebuild needed (only the
+algorithm class changed, not the data).
+
 ## Downstream todo list (matches the dependency graph above)
 
 | Node | Item | Status |
@@ -1493,7 +1535,7 @@ backtest).
 | R | Resolution bridge (encoder embedding, 1s refresh / 70ms hold) | ✅ **Done, verified** — data-coverage gap fully closed, all 19 days × 3 coins confirmed |
 | P | Encoder-as-standalone benchmark | ✅ **Done** — backtest complete (2026-08-31, all 72 rows) and written up in Report 02 §8.6 (2026-09-05), recompiled clean. Finding: `kappa=0.5` gives BTC a modest genuine improvement (mean equity -$8.4 -> +$12.7, same 3/6 days profitable, magnitude shifted not day-count), but hurts ETH/SOL at any positive kappa, and `kappa=2` is catastrophic for all three coins (self-crossing, same mechanism as the infinite-horizon AS failure). A real, nuanced, coin-specific finding, not a clean win. |
 | H | RL training — primary (CQL + encoder) | 🔴 **Blocked on `[I]` being confirmed stable first** — shares the exact same pipeline/fixes as `[I]` below, but has never been run even once by design (deliberate staging: secondary agent piloted first since it's simpler and de-risks the shared plumbing) |
-| I | RL training — secondary (handcrafted-feature benchmark) | 🟡 **Training code built; bps action-space fix confirmed working, but exposed the critic divergence is real, not benign** — the run oscillated between too-tight (runaway unhedged inventory, e.g. SOL +168,646 units) and too-wide (0 fills everywhere) rather than a stable middle ground; after 4 unsuccessful attempts to fix this via alpha alone, switched the algorithm itself from CQL to Cal-QL (Nakamoto et al., 2023 — natively supported in d3rlpy, same hyperparameters, floors the conservative penalty's Q-estimate at the dataset's own empirical value, directly addressing the unbounded-downward-drift mechanism identified as the root cause), held pending sign-off; found and fixed 16+ real bugs/gaps across the data/scaling/reward-formula/CQL-algorithm/backtest-measurement/network-architecture/state-design layers (see the dedicated writeups above) |
+| I | RL training — secondary (handcrafted-feature benchmark) | 🟡 **Training code built; plain Cal-QL stabilized the actor but not the critic** — diagnosed via d3rlpy's own source that its calibration only covers 2 of the 3 terms in CQL's conservative penalty (the policy-sampled terms, not the uniformly-random-action term); extended it with a small custom module (`src/agents/full_cal_ql.py`) applying the identical calibration to the missing term, verified with a synthetic-data smoke test (impl class swap + a real training step, no shape errors), held pending sign-off; found and fixed 17+ real bugs/gaps across the data/scaling/reward-formula/CQL-algorithm/backtest-measurement/network-architecture/state-design layers (see the dedicated writeups above) |
 | J | Rolling walk-forward evaluation vs. AS benchmark (finite + infinite + encoder-standalone) | Blocked on H, I, P |
 | K | Volatility-regime behaviour section | Blocked on J |
 | L | Synthesis (ties back to Report 00/01 findings) | Blocked on K |
