@@ -1269,6 +1269,37 @@ Pre-Training.pdf` (Nakamoto et al., 2023).
 full runs. A 7th run, with this alpha reversion plus the still-standing temp fix, is the next
 validation step.
 
+## Seventh full run: actor still constant under two different alpha regimes -- traced to weight_decay, not alpha (2026-09-07)
+
+[Backfilled 2026-09-09: this section was missing from the log despite the corresponding code fix
+already being committed (`d69c0fc`, "remove actor weight_decay after it collapsed the actor's
+weights") -- added retroactively from that commit's own diagnosis, so the written record matches
+what was actually found and fixed at the time.]
+
+The 7th run (previous section's alpha reversion to the Lagrangian dual at `tau=10`, temp fix from
+two sections earlier kept) still produced a fully state-independent constant action across
+BTC/ETH/SOL -- the same symptom as the 6th run's collapsed critic, but now under a completely
+different alpha regime (Lagrangian dual, not fixed `alpha=1.0`). That itself was informative: the
+actor collapsing identically under two different alpha mechanisms ruled out alpha as the cause of
+this specific symptom, regardless of which regime is in use.
+
+**Root cause, found by inspecting the saved network directly, not just its output**: every actor
+layer had collapsed to near-zero weights (abs_mean 0.001-0.002), while the critic's weights under
+the identical `weight_decay=1e-4` stayed healthy (abs_mean 0.04-0.16). Same penalty applied to
+both networks, very different outcome, because the actor's gradient is indirect (maximize the
+critic's own estimate for whatever action it outputs) and much weaker than the critic's direct
+TD-regression signal -- `weight_decay` simply won outright against the actor's weaker
+counter-signal over 100k steps.
+
+**Fix**: d3rlpy's own `AdamFactory` defaults `weight_decay` to 0; CreditRL's `1e-4` was one shared
+value applied to both actor and critic optimizers, never separately validated for the actor
+specifically. Split `configs/base.yaml`'s single `weight_decay` into `actor_weight_decay` (0,
+reverted to library default) and `critic_weight_decay` (1e-4, kept -- confirmed healthy).
+
+**Not yet empirically confirmed** -- this is the 7th distinct failure across 7 full runs. An 8th
+run, with this weight_decay fix plus the still-standing alpha/temp fixes, is the next validation
+step (see the following section for its result).
+
 ## Eighth full run: actor weights healthy but the whole encoder outputs exactly zero -- dying ReLU, fixed with swish (2026-09-07)
 
 The 8th run (previous section's actor `weight_decay=0` fix) trained with the same alpha
