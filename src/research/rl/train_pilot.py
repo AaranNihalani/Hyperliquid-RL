@@ -1,9 +1,9 @@
 """
 Single-fold pilot for the [I] (secondary, handcrafted) or [H] (primary, encoder) RL agent: train
-CQL on one fold's train split, backtest on that same fold's test day(s), print results. This is
-NOT a tuned or final result -- it exists to confirm the mechanics (dataset construction, CQL
-training, policy backtesting) work end-to-end before any hyperparameter search or full 11-fold
-run. Defaults to a small --n-steps rather than the config's full 100,000, since system load can
+CalQL (CQL + Nakamoto et al. 2023's calibration fix, see cql_trainer.py's docstring) on one fold's
+train split, backtest on that same fold's test day(s), print results. This is NOT a tuned or
+final result -- it exists to confirm the mechanics (dataset construction, CalQL training, policy
+backtesting) work end-to-end before any hyperparameter search or full 11-fold run. Defaults to a small --n-steps rather than the config's full 100,000, since system load can
 make the full budget impractically slow (measured load average 203/128 cores on 2026-08-31 made
 even a 20-step smoke test take ~50s) -- check load before committing to the full budget.
 
@@ -79,7 +79,7 @@ def main():
 
     cql = build_cql_config(dataset=train_ds).create(device=(args.device if args.device != 'cpu' else False))
     cql.build_with_dataset(train_ds)
-    log(f"training CQL for {args.n_steps} steps")
+    log(f"training CalQL for {args.n_steps} steps")
     t0 = time.time()
     cql.fit(train_ds, n_steps=args.n_steps, n_steps_per_epoch=max(args.n_steps // 10, 1),
             show_progress=False)

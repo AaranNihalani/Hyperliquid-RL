@@ -1418,6 +1418,67 @@ existing file is now stale under the new definition. Held pending explicit sign-
 launching either the rebuild or the subsequent training run, given the time cost (~4 hours total)
 and this project's track record of further hidden issues surfacing at each stage.
 
+## The bps action-space run confirmed the coin-scale fix but exposed the critic divergence is real, not benign -- switched from CQL to Cal-QL after 4 unsuccessful alpha-targeted fixes (2026-09-09)
+
+The full pipeline run with the bps action space (previous section) rebuilt the corpus cleanly
+(3,678,172,280 rows, ~2h) and trained for 100k steps (~1h50m). Its backtest: BTC/ETH/SOL all
+`equity=$0.00, fills=0`. Checking the final actor's raw output directly showed why: offsets had
+drifted to ~30bps for all three coins by step 100k (up from ~4-5bps at step 60k) -- and this
+project's own trade data shows the single largest tick-to-tick move all day, for any of the three
+coins, tops out at 16.9-19.3bps (99th percentile only 1.7-3.8bps). A ~30bps offset is
+mechanically un-fillable regardless of coin, confirming the bps fix itself worked exactly as
+intended (all three coins now get the same, coin-appropriate proportional offset -- the original
+problem this run set out to fix) while revealing a new one.
+
+**Backtesting the already-saved step-60,000 checkpoint (free, no retraining) ruled out "just use
+an earlier checkpoint" as a fix**: BTC +$127,291/60,644 fills/+604.7 inventory, ETH
++$36,352/35,926/+3,557.6, SOL +$676,250/88,351/**+168,646** -- large positive equity, but from a
+completely unhedged, runaway one-directional position, not genuine market-making (the same
+"spread too tight, near-continuous crossing" pathology from the very first failed run, now
+recurring at the bps level). The actor oscillates between too-tight (runaway inventory) and
+too-wide (zero fills) rather than settling on a moderate, sensible spread at any point in the run
+-- cherry-picking a checkpoint that happens to look better was explicitly rejected as exactly the
+"tune until fold 5 looks good" methodology this project has been trying to avoid throughout.
+
+**Given this was the 4th unsuccessful fix specifically targeting the same underlying critic-
+divergence/actor-instability problem** (`alpha_threshold` 0, fixed `alpha=1.0`, `alpha_threshold`
+10 reinstated, gradient clipping -- REVISION_PLAN.md's dedicated sections above), treating it as
+another alpha-adjacent hyperparameter guess was abandoned in favour of working from the actual
+CQL math. The conservative penalty is `alpha * (E_{s~D,a~pi}[Q(s,a)] - E_{s,a~D}[Q(s,a)] - tau)`
+-- designed to push down Q-value estimates for actions the policy would take but the data doesn't
+support, with **no floor on how far down it can go**. Over 100k steps, gradient descent can
+satisfy this penalty by driving those estimates toward unboundedly negative values instead of
+learning a genuinely calibrated value function -- consistent with everything observed:
+`conservative_loss` growing monotonically more negative without bound (reaching -1.4 trillion by
+this run's end) and an actor trained to maximize this same increasingly-corrupted critic drifting
+erratically rather than converging.
+
+This is not specific to this project: it is the named, documented failure mode Cal-QL (Nakamoto
+et al., 2023 -- already pulled into `papers/` during the earlier alpha investigation) exists to
+fix, stating plainly that "conservative offline RL methods... produce Q-value estimates that are
+dramatically underestimated compared to true returns." Their fix: floor the policy-sampled
+Q-value used in the conservative penalty at the dataset's own empirical value,
+`max(Q(s,a), V(s))`.
+
+**Checked whether this needs a custom implementation before assuming so**: d3rlpy has Cal-QL
+natively built in (`CalQLConfig`/`CalQL`). Read its source directly -- `CalQLConfig` is a strict
+subclass of `CQLConfig` (identical hyperparameters, confirmed by inspection, not assumed), and
+its entire behavioural difference from CQL is one line, `torch.maximum(values, returns_to_go)`,
+exactly the paper's formula. `returns_to_go` (the Monte-Carlo value estimate) is computed
+automatically by d3rlpy from the dataset's own existing reward trajectory (`need_returns_to_go`
+property triggers this internally) -- no changes needed to episode construction or the dataset
+pipeline.
+
+**Fix**: `cql_trainer.py`'s `build_cql_config` now returns `CalQLConfig` instead of `CQLConfig`,
+every other hyperparameter (alpha, temp, actor weight_decay, swish, gradient clipping, bps
+actions) unchanged. Verified directly: `algo.need_returns_to_go` returns `True`, confirming the
+calibration mechanism is actually active, not silently falling back to plain CQL behaviour.
+`train_pilot.py`'s docstring/log message updated for accuracy.
+
+**Not yet run** -- held pending explicit sign-off per standing practice, given the corpus (already
+correct under the bps fix) doesn't need rebuilding again, only a new training run (~1h50m +
+backtest).
+
 ## Downstream todo list (matches the dependency graph above)
 
 | Node | Item | Status |
@@ -1432,7 +1493,7 @@ and this project's track record of further hidden issues surfacing at each stage
 | R | Resolution bridge (encoder embedding, 1s refresh / 70ms hold) | ✅ **Done, verified** — data-coverage gap fully closed, all 19 days × 3 coins confirmed |
 | P | Encoder-as-standalone benchmark | ✅ **Done** — backtest complete (2026-08-31, all 72 rows) and written up in Report 02 §8.6 (2026-09-05), recompiled clean. Finding: `kappa=0.5` gives BTC a modest genuine improvement (mean equity -$8.4 -> +$12.7, same 3/6 days profitable, magnitude shifted not day-count), but hurts ETH/SOL at any positive kappa, and `kappa=2` is catastrophic for all three coins (self-crossing, same mechanism as the infinite-horizon AS failure). A real, nuanced, coin-specific finding, not a clean win. |
 | H | RL training — primary (CQL + encoder) | 🔴 **Blocked on `[I]` being confirmed stable first** — shares the exact same pipeline/fixes as `[I]` below, but has never been run even once by design (deliberate staging: secondary agent piloted first since it's simpler and de-risks the shared plumbing) |
-| I | RL training — secondary (handcrafted-feature benchmark) | 🟡 **Training code built; gradient clipping (10th fix) insufficient, but its run showed genuine inventory-based state-dependence for the first time** — the remaining problem (near-identical dollar offsets across BTC/ETH/SOL) was traced to a state/action-DESIGN gap, not a training bug: no price-scale signal in the observation. Action space switched from dollar offsets to basis-points-of-mid (matches the AS benchmark's own convention), verified on real data to normalize scale across coins; requires a full corpus rebuild (~2h) before the next run, held pending sign-off; found and fixed 15+ real bugs/gaps across the data/scaling/reward-formula/CQL-hyperparameter/backtest-measurement/network-architecture/state-design layers (see the dedicated writeups above) |
+| I | RL training — secondary (handcrafted-feature benchmark) | 🟡 **Training code built; bps action-space fix confirmed working, but exposed the critic divergence is real, not benign** — the run oscillated between too-tight (runaway unhedged inventory, e.g. SOL +168,646 units) and too-wide (0 fills everywhere) rather than a stable middle ground; after 4 unsuccessful attempts to fix this via alpha alone, switched the algorithm itself from CQL to Cal-QL (Nakamoto et al., 2023 — natively supported in d3rlpy, same hyperparameters, floors the conservative penalty's Q-estimate at the dataset's own empirical value, directly addressing the unbounded-downward-drift mechanism identified as the root cause), held pending sign-off; found and fixed 16+ real bugs/gaps across the data/scaling/reward-formula/CQL-algorithm/backtest-measurement/network-architecture/state-design layers (see the dedicated writeups above) |
 | J | Rolling walk-forward evaluation vs. AS benchmark (finite + infinite + encoder-standalone) | Blocked on H, I, P |
 | K | Volatility-regime behaviour section | Blocked on J |
 | L | Synthesis (ties back to Report 00/01 findings) | Blocked on K |
