@@ -23,6 +23,29 @@ up to this particular code path in d3rlpy's own implementation.
 This applies the identical calibration (`max(Q, V(s))`, the same formula Cal-QL already uses for
 the policy terms) to the random-action term too -- extending an existing, published principle to a
 gap in one library's implementation of it, not inventing a new one.
+
+**2026-09-09, second fix**: extending the calibration to the random term (above) did not resolve
+the divergence either -- the extended run's critic_loss still reached -918B by step 100k, barely
+different from plain Cal-QL. Directly instrumented the real trained model rather than guess again:
+data-action Q-values are small and sane (~-1.65), raw random-action Q-values are small and sane
+(-59.8 to 0), and the floor correctly clamps values up when it should. The actual problem is the
+floor value itself: `returns_to_go`, the Monte-Carlo value estimate Cal-QL's formula uses as V(s),
+is wildly unstable in this project's domain -- measured directly (many real transitions, this
+model's own fitted reward scaler): mean -269, std 3,561, ranging from -35,886 to +4,456. Cal-QL's
+calibration assumes this is a reasonably stable, bounded quantity, true in the short, fixed-length
+episodes (hundreds of steps) it was validated on (D4RL/MuJoCo) -- this project's episodes are
+hour-long blocks at 70ms resolution, tens of thousands of ticks each, so the discounted sum has
+both a far longer horizon to accumulate over and much more opportunity for any single outlier
+reward to dominate it. When an occasional return-to-go of, say, +4,456 becomes the floor for a
+whole batch of samples, it isn't gently calibrating the conservative penalty any more -- it's
+overriding it with something enormous.
+
+Fixed by clipping `returns_to_go` to the maximum a discounted sum of unit-scale (post-reward-
+scaling) rewards can theoretically reach: `1 / (1 - gamma)`, e.g. 1000 for this project's
+`gamma=0.999` -- not an arbitrary number, the actual mathematical bound on the geometric series
+`sum(gamma^t)` for a reward already scaled to roughly [-1, 1]. Any return-to-go beyond that bound
+reflects the long-episode Monte-Carlo estimate's own instability, not a genuinely larger value
+than the reward scale permits.
 """
 
 import torch
@@ -34,6 +57,14 @@ from d3rlpy.base import register_learnable
 
 class FullyCalibratedQLImpl(CalQLImpl):
     def _compute_conservative_loss(self, obs_t, act_t, obs_tp1, returns_to_go):
+        # Clip the calibration floor to the maximum a discounted sum of unit-scale rewards can
+        # theoretically reach (1/(1-gamma)) -- see module docstring's second fix. Without this,
+        # long-episode Monte-Carlo return-to-go estimates (measured directly: std 3,561, range
+        # -35,886 to +4,456) occasionally override the conservative penalty with an enormous,
+        # unstable value instead of gently calibrating it.
+        return_bound = 1.0 / (1.0 - self._gamma)
+        returns_to_go = returns_to_go.clamp(min=-return_bound, max=return_bound)
+
         policy_values_t, log_probs_t = self._compute_policy_is_values(
             policy_obs=obs_t, value_obs=obs_t, returns_to_go=returns_to_go)
         policy_values_tp1, log_probs_tp1 = self._compute_policy_is_values(

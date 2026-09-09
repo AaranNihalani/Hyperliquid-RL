@@ -1521,6 +1521,54 @@ shape/broadcasting error.
 **Not yet run at full scale** -- pending explicit sign-off. No corpus rebuild needed (only the
 algorithm class changed, not the data).
 
+## The real source of the divergence: an unstable calibration floor over very long episodes, not the random-action term (2026-09-09)
+
+The extended-Cal-QL run (previous section) completed at full scale: `critic_loss` still reached
+-918B by step 100k, barely different from plain Cal-QL's -988B -- calibrating the random-action
+term did not meaningfully help either. Backtest: BTC +$61,923/358,824 fills/+30.8 inventory, ETH
+-$733/222,657/+30.9, SOL +$15/9,188/+32.0 -- still excessive churn, though notably all three
+coins converged to a similar, moderate inventory this time rather than one runaway direction.
+
+**Root-caused by direct instrumentation of the real trained model, not by guessing again.**
+Checked each candidate mechanism in turn against real data: data-action `Q(s,a)` on 2,000 real
+training transitions is small and sane (mean -1.65, tight range) -- ruling out the data term.
+Raw random-action `Q` values (before flooring) are also small and sane (-59.8 to ~0) -- ruling out
+the random term itself being the raw source, and confirming the floor mechanically works
+(`torch.maximum` correctly clamps values up when tested directly). The actual problem is the floor
+value itself: `returns_to_go`, computed via d3rlpy's `_compute_return_to_go` using this model's
+own real fitted reward scaler, measured across many real transitions: **mean -269, std 3,561,
+range -35,886 to +4,456**. Cal-QL's calibration assumes this Monte-Carlo return estimate is a
+reasonably stable, bounded quantity -- true in the short, fixed-length episodes (hundreds of
+steps) it was validated on (D4RL/MuJoCo). This project's episodes are hour-long blocks at 70ms
+resolution, tens of thousands of ticks each -- a far longer horizon for the discounted sum to
+accumulate over, and far more opportunity for a single outlier reward to dominate it. When an
+occasional return-to-go of several thousand becomes the floor for a whole batch, it stops gently
+calibrating the conservative penalty and starts overriding it with something enormous.
+
+**Fix**: clip `returns_to_go` to `1/(1-gamma)` (1000 for this project's `gamma=0.999`) before use
+as the calibration floor, in `src/agents/full_cal_ql.py`'s `FullyCalibratedQLImpl`. Not an
+arbitrary number: it's the actual mathematical bound on a discounted geometric sum of unit-scale
+(post-reward-scaling) rewards -- any return-to-go beyond it reflects the long-episode Monte-Carlo
+estimate's own instability, not a genuinely larger value than the reward scale permits. Verified
+with a synthetic-data smoke test (impl class swap + a real training step, no errors) before
+committing to a full run.
+
+**Cross-checked against this project's own literature blueprint before this fix** (CreditRL,
+Khraishi & Okhrati 2022; AMM-ORL, Guo et al.): confirmed CreditRL uses plain library-default CQL
+(alpha_threshold=10, alpha_learning_rate=0.0001, initial_alpha=1, all untouched defaults) and
+reports no comparable divergence -- consistent with this being a domain-specific interaction
+(episode length) rather than a generic CQL defect neither paper needed to solve. Also confirmed,
+directly from AMM-ORL's own text, that CQL is their best-performing and most stable algorithm in
+head-to-head comparison against TD3+BC/AWAC/BC for market-making specifically ("TD3+BC had poor
+stability during training... CQL converges slower but has stable results and performs the best in
+most cases") -- ruling out switching to TD3+BC as a "safer" alternative, since the literature this
+project is built on found the opposite in this exact domain. Also noted AMM-ORL's own training
+budget (10k initial + 30k fine-tuning steps) is far shorter than this project's 100k; worth
+checking early checkpoints of the next run against that budget too, independent of whether this
+fix fully resolves the divergence.
+
+**Not yet run at full scale** -- pending explicit sign-off. No corpus rebuild needed.
+
 ## Downstream todo list (matches the dependency graph above)
 
 | Node | Item | Status |
@@ -1535,7 +1583,7 @@ algorithm class changed, not the data).
 | R | Resolution bridge (encoder embedding, 1s refresh / 70ms hold) | ✅ **Done, verified** — data-coverage gap fully closed, all 19 days × 3 coins confirmed |
 | P | Encoder-as-standalone benchmark | ✅ **Done** — backtest complete (2026-08-31, all 72 rows) and written up in Report 02 §8.6 (2026-09-05), recompiled clean. Finding: `kappa=0.5` gives BTC a modest genuine improvement (mean equity -$8.4 -> +$12.7, same 3/6 days profitable, magnitude shifted not day-count), but hurts ETH/SOL at any positive kappa, and `kappa=2` is catastrophic for all three coins (self-crossing, same mechanism as the infinite-horizon AS failure). A real, nuanced, coin-specific finding, not a clean win. |
 | H | RL training — primary (CQL + encoder) | 🔴 **Blocked on `[I]` being confirmed stable first** — shares the exact same pipeline/fixes as `[I]` below, but has never been run even once by design (deliberate staging: secondary agent piloted first since it's simpler and de-risks the shared plumbing) |
-| I | RL training — secondary (handcrafted-feature benchmark) | 🟡 **Training code built; plain Cal-QL stabilized the actor but not the critic** — diagnosed via d3rlpy's own source that its calibration only covers 2 of the 3 terms in CQL's conservative penalty (the policy-sampled terms, not the uniformly-random-action term); extended it with a small custom module (`src/agents/full_cal_ql.py`) applying the identical calibration to the missing term, verified with a synthetic-data smoke test (impl class swap + a real training step, no shape errors), held pending sign-off; found and fixed 17+ real bugs/gaps across the data/scaling/reward-formula/CQL-algorithm/backtest-measurement/network-architecture/state-design layers (see the dedicated writeups above) |
+| I | RL training — secondary (handcrafted-feature benchmark) | 🟡 **Training code built; random-term calibration alone didn't resolve the divergence either (-918B at full scale)** — root-caused by direct instrumentation of the real trained model (not guessing): the calibration floor itself (`returns_to_go`, a Monte-Carlo return estimate) is wildly unstable over this project's very long (tens-of-thousands-of-tick) episodes, measured directly at std 3,561, range -35,886 to +4,456, a domain Cal-QL wasn't validated for (short, fixed-length D4RL/MuJoCo episodes); fixed by clipping the floor to the theoretical bound `1/(1-gamma)=1000`, not an arbitrary number; cross-checked against CreditRL and AMM-ORL directly, confirming CQL/Cal-QL is the literature-correct choice for market-making (AMM-ORL found TD3+BC less stable in their own head-to-head) and ruling that fallback out; held pending sign-off; found and fixed 18+ real bugs/gaps across the data/scaling/reward-formula/CQL-algorithm/backtest-measurement/network-architecture/state-design layers (see the dedicated writeups above) |
 | J | Rolling walk-forward evaluation vs. AS benchmark (finite + infinite + encoder-standalone) | Blocked on H, I, P |
 | K | Volatility-regime behaviour section | Blocked on J |
 | L | Synthesis (ties back to Report 00/01 findings) | Blocked on K |
