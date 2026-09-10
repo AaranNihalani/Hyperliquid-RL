@@ -1600,6 +1600,48 @@ fix fully resolves the divergence.
 
 **Not yet run at full scale** -- pending explicit sign-off. No corpus rebuild needed.
 
+## Decisive isolating diagnostic: the divergence was never in CQL/Cal-QL at all -- reverted the two unhelpful extensions, gamma investigation launched (2026-09-09/10)
+
+The returns_to_go-clipping run (previous section) produced a critic-loss trajectory statistically
+indistinguishable from the run before it (-14.9M vs -10.9M at step 10k, -32.8B vs -26.6B at step
+30k) -- a third consecutive fix targeting the conservative-penalty/calibration mechanism with zero
+measurable effect. Rather than propose a fourth adjustment to the same mechanism, ran a clean
+isolating diagnostic instead of guessing again: **`conservative_weight=0`**, disabling CQL's
+conservative penalty entirely (`conservative_loss` confirmed exactly `0.0` at every checkpoint --
+the penalty was genuinely off, not just small).
+
+**The critic still diverged.** `critic_loss`: 126.6 (10k) -> 4,349 (20k) -> 124,174 (30k) ->
+3,017,983 (40k) -- exponential blow-up, now growing unboundedly *positive* instead of negative.
+This is decisive: with the penalty completely removed, there is nothing left to have caused a
+negative-direction divergence, so the positive-direction one it produces instead is the plain,
+undocumented Q-learning overestimation bias that CQL/Cal-QL's penalty exists to counteract in the
+first place -- not a new bug, the well-known failure mode conservative offline RL methods are
+built to prevent. Combined with every previous run (alpha 0 to 27,271, conservative_weight 0 to
+5, all of which diverged, just in whichever direction the current penalty strength happened to
+push): the divergence was never caused by CQL's conservative penalty or Cal-QL's calibration
+specifically. Every configuration of that mechanism diverges; the mechanism only controls which
+direction. The real problem is upstream, in the underlying TD-bootstrap process itself, most
+likely: `gamma=0.999` gives an effective horizon of `1/(1-gamma) ~= 1,000` ticks, and this
+project's episodes are tens of thousands of ticks long -- directly consistent with the wildly
+unstable `returns_to_go` values measured a section ago (std 3,561, range -35,886 to +4,456), all
+symptoms of the same long-horizon bootstrap compounding a small per-step bias into something
+enormous, regardless of which direction the bias happens to point.
+
+**Reverted the two extensions that this diagnostic confirmed were never addressing the real
+mechanism**, rather than leave unearned complexity in the codebase now that they're known not to
+matter: `src/agents/full_cal_ql.py` (both `FullyCalibratedQLImpl`'s random-action-term calibration
+and its `returns_to_go` clipping) deleted entirely; `cql_trainer.py` reverted to building plain
+d3rlpy `CalQLConfig`. The base switch from CQL to Cal-QL itself is kept -- unlike the two
+extensions, it had a genuine, independently measured benefit (`actor_loss` stabilized, no longer
+oscillating wildly) that holds regardless of what turned out to actually be driving the
+critic-level divergence.
+
+**Next diagnostic, launched**: `gamma=0.99` (effective horizon ~100 ticks, an order of magnitude
+less room for the same bias to compound), `conservative_weight` left at its normal value (5.0) to
+isolate gamma as the only variable. 40,000-step run, same short-diagnostic pattern as the
+`conservative_weight=0` test above -- not yet a proposed permanent config change, held pending this
+result.
+
 ## Downstream todo list (matches the dependency graph above)
 
 | Node | Item | Status |
@@ -1614,7 +1656,7 @@ fix fully resolves the divergence.
 | R | Resolution bridge (encoder embedding, 1s refresh / 70ms hold) | ✅ **Done, verified** — data-coverage gap fully closed, all 19 days × 3 coins confirmed |
 | P | Encoder-as-standalone benchmark | ✅ **Done** — backtest complete (2026-08-31, all 72 rows) and written up in Report 02 §8.6 (2026-09-05), recompiled clean. Finding: `kappa=0.5` gives BTC a modest genuine improvement (mean equity -$8.4 -> +$12.7, same 3/6 days profitable, magnitude shifted not day-count), but hurts ETH/SOL at any positive kappa, and `kappa=2` is catastrophic for all three coins (self-crossing, same mechanism as the infinite-horizon AS failure). A real, nuanced, coin-specific finding, not a clean win. |
 | H | RL training — primary (CQL + encoder) | 🔴 **Blocked on `[I]` being confirmed stable first** — shares the exact same pipeline/fixes as `[I]` below, but has never been run even once by design (deliberate staging: secondary agent piloted first since it's simpler and de-risks the shared plumbing) |
-| I | RL training — secondary (handcrafted-feature benchmark) | 🟡 **Training code built; random-term calibration alone didn't resolve the divergence either (-918B at full scale)** — root-caused by direct instrumentation of the real trained model (not guessing): the calibration floor itself (`returns_to_go`, a Monte-Carlo return estimate) is wildly unstable over this project's very long (tens-of-thousands-of-tick) episodes, measured directly at std 3,561, range -35,886 to +4,456, a domain Cal-QL wasn't validated for (short, fixed-length D4RL/MuJoCo episodes); fixed by clipping the floor to the theoretical bound `1/(1-gamma)=1000`, not an arbitrary number; cross-checked against CreditRL and AMM-ORL directly, confirming CQL/Cal-QL is the literature-correct choice for market-making (AMM-ORL found TD3+BC less stable in their own head-to-head) and ruling that fallback out; held pending sign-off; found and fixed 18+ real bugs/gaps across the data/scaling/reward-formula/CQL-algorithm/backtest-measurement/network-architecture/state-design layers (see the dedicated writeups above) |
+| I | RL training — secondary (handcrafted-feature benchmark) | 🟡 **Isolating diagnostic (`conservative_weight=0`) proved the divergence was never in CQL/Cal-QL at all** — the critic still diverged with the penalty fully disabled (now positive, +3M by step 40k, plain Q-learning overestimation bias), decisively ruling out 3 consecutive calibration-targeted fixes as ever having addressed the real mechanism; reverted both unhelpful extensions (`full_cal_ql.py` deleted, back to plain Cal-QL, which is kept for its own independently-measured actor-stability benefit) rather than leave unearned complexity in place; current hypothesis is `gamma=0.999`'s ~1,000-tick effective horizon compounding over this project's tens-of-thousands-of-tick episodes, `gamma=0.99` diagnostic running now; found and fixed 18+ real bugs/gaps across the data/scaling/reward-formula/CQL-algorithm/backtest-measurement/network-architecture/state-design layers (see the dedicated writeups above) |
 | J | Rolling walk-forward evaluation vs. AS benchmark (finite + infinite + encoder-standalone) | Blocked on H, I, P |
 | K | Volatility-regime behaviour section | Blocked on J |
 | L | Synthesis (ties back to Report 00/01 findings) | Blocked on K |

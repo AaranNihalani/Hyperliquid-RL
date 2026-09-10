@@ -1,6 +1,5 @@
 """
-Thin wrapper turning configs/base.yaml's `agent:` section into a FullyCalibratedQLConfig (this
-project's own extension of d3rlpy's Cal-QL, src/agents/full_cal_ql.py), so both the
+Thin wrapper turning configs/base.yaml's `agent:` section into a d3rlpy CalQLConfig, so both the
 primary ([H]) and secondary ([I]) agents train with identical hyperparameters (CreditRL's full
 d3rlpy settings, adopted exactly -- see REVISION_PLAN.md, decided 2026-08-31).
 
@@ -14,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 import yaml
-from src.agents.full_cal_ql import FullyCalibratedQLConfig
+from d3rlpy.algos import CalQLConfig
 from d3rlpy.dataset import MDPDataset
 from d3rlpy.models.encoders import VectorEncoderFactory
 from d3rlpy.models.q_functions import QRQFunctionFactory
@@ -86,33 +85,41 @@ def _robust_bounds(values: np.ndarray) -> tuple:
     return lo.astype(np.float32), hi.astype(np.float32)
 
 
-def build_cql_config(dataset: MDPDataset = None) -> FullyCalibratedQLConfig:
+def build_cql_config(dataset: MDPDataset = None) -> CalQLConfig:
     """If `dataset` is given, observation/action/reward MinMax scalers are fit here with the
     zero-range guard above, rather than left to d3rlpy's own auto-fit inside
     build_with_dataset()/fit(). Pass the same dataset the model will actually train on.
 
-    Uses this project's own FullyCalibratedQLConfig (src/agents/full_cal_ql.py), not plain CQL
-    or d3rlpy's own Cal-QL, after two rounds of diagnosis. Round 1 (2026-09-09): switched from CQL
-    to d3rlpy's Cal-QL (Nakamoto et al., 2023) after 4 separate, unsuccessful attempts to fix a
-    persistent critic divergence by tuning alpha alone (tau=0, fixed alpha=1.0, tau=10 reinstated,
-    gradient clipping) -- none resolved it, `critic_loss` still reaching -2 trillion by the end of
-    a full run. Root cause: CQL's conservative penalty has no floor on how far it can push down
-    Q-value estimates for out-of-distribution actions, so gradient descent can satisfy it by
-    driving those estimates toward unboundedly negative values instead of learning a genuinely
-    calibrated value function -- exactly the failure mode Cal-QL's own paper describes
+    Uses d3rlpy's own Cal-QL (Nakamoto et al., 2023), not plain CQL, after 4 separate,
+    unsuccessful attempts to fix a persistent critic divergence by tuning alpha alone (tau=0,
+    fixed alpha=1.0, tau=10 reinstated, gradient clipping) -- none resolved it, `critic_loss`
+    still reaching -2 trillion by the end of a full run. Cal-QL's own stated motivation
     ("conservative offline RL methods... produce Q-value estimates that are dramatically
-    underestimated compared to true returns"), fixed by flooring the Q-value estimate at the
-    dataset's own empirical return, `max(Q(s,a), V(s))`. Round 2: plain Cal-QL alone still didn't
-    resolve it -- confirmed by re-running and finding `critic_loss` still reaching comparable
-    magnitude (-988B by step 80k). Reading d3rlpy's own Cal-QL source found why: its calibration
-    only covers the policy-sampled terms inside CQL's log-sum-exp penalty, never the third,
-    uniformly-random-action term the same penalty also uses -- that term stayed completely
-    uncalibrated, and the evidence points to it as the actual remaining source (the actor's own
-    loss, which trains against the now-calibrated policy terms, did stabilize; the critic's did
-    not). `FullyCalibratedQLConfig` extends d3rlpy's Cal-QL to apply the identical calibration to
-    that random-action term too -- the same published formula, applied to a gap in one library's
-    implementation of it, not a new invention. Both rounds are root-cause fixes at the algorithm
-    level, not further adjacent hyperparameters."""
+    underestimated compared to true returns") matched what was observed, and switching to it gave
+    a genuine, measured improvement: `actor_loss`, which had oscillated wildly under CQL alone,
+    stayed smooth and stable throughout a full run. This benefit held regardless of what turned
+    out to actually be driving the critic-level divergence (see below), so it's kept.
+
+    2026-09-09: two further extensions were tried and then reverted after conclusively ruling out
+    the mechanism they targeted. First, a custom module (src/agents/full_cal_ql.py, since removed)
+    extended Cal-QL's calibration to the log-sum-exp penalty's uniformly-random-action term, which
+    d3rlpy's own implementation leaves uncalibrated -- a real gap, correctly diagnosed, but it made
+    no measurable difference (critic_loss still reached -918B, versus plain Cal-QL's -988B).
+    Second, the same module clipped the calibration floor (`returns_to_go`) to its theoretical
+    bound, after finding it was itself wildly unstable over this project's very long episodes
+    (measured directly: std 3,561, range -35,886 to +4,456) -- also made no measurable difference
+    (-14.9M vs -10.9M at step 10k, -32.8B vs -26.6B at step 30k, essentially identical
+    trajectories). Rather than propose a third adjustment to the same mechanism, ran a decisive
+    isolating diagnostic instead: `conservative_weight=0` (the penalty fully disabled,
+    `conservative_loss` confirmed exactly 0.0 throughout). The critic STILL diverged -- now
+    growing unboundedly positive (3M by step 40k) instead of negative, the classic, well-documented
+    Q-learning overestimation bias with nothing left to counteract it. This proved the divergence
+    was never caused by CQL's conservative penalty or Cal-QL's calibration at all: every
+    alpha/conservative_weight configuration tried (0 to 27,271, 0 to 5) diverges, just in whichever
+    direction the current penalty strength happens to push it -- the real problem is upstream, in
+    the underlying TD-bootstrap process itself. The two extensions were reverted (not left in as
+    unearned complexity) once this was confirmed; see REVISION_PLAN.md for the full diagnostic
+    chain and the resulting gamma investigation."""
     if dataset is not None:
         all_obs = np.concatenate([ep.observations for ep in dataset.episodes], axis=0)
         all_act = np.concatenate([ep.actions for ep in dataset.episodes], axis=0)
@@ -138,7 +145,7 @@ def build_cql_config(dataset: MDPDataset = None) -> FullyCalibratedQLConfig:
     # agent.n_steps (1, CreditRL's "1 TD step") is d3rlpy's default 1-step transition picker --
     # not a CQLConfig kwarg at all, and needs no explicit wiring since 1 IS the default (a
     # multi-step return would need a custom transition_picker passed to MDPDataset instead).
-    return FullyCalibratedQLConfig(
+    return CalQLConfig(
         batch_size=AGENT_CFG['batch_size'],
         gamma=AGENT_CFG['gamma'],
         critic_learning_rate=AGENT_CFG['learning_rate'],
