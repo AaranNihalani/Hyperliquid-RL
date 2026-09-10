@@ -1807,3 +1807,74 @@ treat this run as validated and move to the AS-benchmark comparison.
 | M | Limitations (Report 03) | Blocked on L |
 | N | Assemble + compile Report 03 in full | Blocked on M, F |
 | O | All reports finished | Blocked on N |
+
+## Action plan: here to completion (added 2026-09-10, evening)
+
+Sequenced, concrete steps from the currently-running corrected-reward `[I]` job through to
+`[O]`. Dates are estimates, not commitments -- see the calendar estimate below the table for the
+optimistic/realistic/pessimistic range and its reasoning (single-GPU, sequential-job assumption).
+
+**[I] -- validate the corrected-reward secondary-agent run**
+1. Let the current `full_pipeline` tmux job finish (corpus rebuild done 19:49; 100k-step train
+   in progress, on pace to finish ~23:45-00:00).
+2. Compute the per-checkpoint loss growth-RATE table (`%change` between consecutive checkpoints
+   for `critic_loss`/`actor_loss`, the same table just produced for the old-reward `rl_cw01`
+   run) -- looking for it to decay toward zero by the end, not merely stay smaller in absolute
+   terms, and treating a late-run spike-then-settle pattern (what `rl_cw01` showed at steps
+   60k-80k) as a real concern, not a pass.
+3. Run the `Q(s,a)` sensitivity sweep (+/-20bps) against the final checkpoint -- confirm a
+   smooth, non-flat, economically sensible shape, not a re-collapse.
+4. Re-run the reward variance decomposition (trading_pnl / holding_pnl / open_close_reward /
+   spread_cost / inventory_cost shares) on the corrected reward -- confirm whether adding
+   dampening + OCR shifted the mix enough that `conservative_weight=0.1` needs re-calibrating
+   (flagged above as a real possibility, not yet checked).
+5. If any of steps 2-4 fail: diagnose from the new variance decomposition first (most likely
+   culprit given the reward composition changed) before trying another blind weight sweep.
+   Update this file with the finding either way.
+6. Only once 2-4 all pass: mark `[I]` ✅ validated, unblocking `[H]`.
+
+**[H] -- primary agent (CQL + encoder), first run ever**
+7. Point the same pipeline at the primary-agent config (encoder embeddings + resolution
+   bridge), fold 5, same calibrated hyperparameters as validated `[I]`.
+8. Launch the pilot run. Since this exact pipeline has never executed end-to-end, budget for at
+   least one debugging iteration on the encoder-specific plumbing (resolution bridge refresh
+   timing, embedding-dimension mismatches) before it trains cleanly.
+9. Apply the same three checks as `[I]` (loss growth-rate, Q-sensitivity, variance decomposition
+   sanity) before marking `[H]` validated.
+
+**[J] -- 16-fold x 2-agent rolling walk-forward evaluation**
+10. Confirm `rolling_fold_manifest.parquet`'s 16 folds resolve correctly against the rebuilt
+    (corrected-reward) episode corpus.
+11. Decide compute strategy before launching 32 runs: sequential on one GPU (~6 days of
+    continuous compute) vs. parallelizing across additional hardware if available -- ask before
+    committing to a multi-day sequential queue if there's a faster option.
+12. Launch and track all 32 runs (16 folds x {primary, secondary}) systematically -- consistent
+    experiment naming, one line per run in this file's log as each completes, not a silent batch.
+13. Collect backtest metrics per fold/agent.
+14. Compare against the AS benchmark table (Report 02: BTC mean equity +$37.27 (3/6 days
+    profitable), ETH -$21.72 (1/6), SOL -$68.21 (0/6)) -- noting that benchmark is a 6-day
+    average per coin, not directly comparable fold-for-fold to a single walk-forward test day,
+    and stating that caveat explicitly wherever the comparison is written up.
+
+**[K]-[N] -- writing**
+15. `[K]` Volatility-regime behaviour section -- real analysis against `[J]`'s actual output, not
+    written until `[J]` numbers exist.
+16. `[L]` Synthesis tying back to Report 00/01 findings.
+17. `[M]` Limitations section for Report 03.
+18. `[N]` Assemble + compile Report 03 in full; re-verify all 4 reports compile with zero broken
+    references (the same pymupdf check used throughout this project).
+19. `[O]` All reports finished.
+
+**Calendar estimate** (given 2026-09-10, single GPU, sequential jobs -- see full reasoning
+already discussed with Aaran):
+- Optimistic (no further real bugs): ~13 days -> **2026-09-23**
+- Realistic (matches this project's actual bug-discovery rate so far -- 19+ genuine bugs found
+  in `[I]` alone): ~21 days -> **2026-10-01**
+- Pessimistic (another methodology-level gap surfaces in `[H]` or `[J]`, forcing another
+  corpus rebuild + retrain across folds, as happened once already with the reward-formula gap):
+  +7-10 days -> **2026-10-08 to 2026-10-15**
+
+Plan around early October, not late September -- every "should be the last fix" moment this
+session has cost 1-3 extra days once actually checked, and `[J]` is the first time the corrected
+reward + calibrated `conservative_weight` gets stress-tested across 16 different market regimes
+rather than one pilot fold, which is exactly the kind of test that has found real problems before.
