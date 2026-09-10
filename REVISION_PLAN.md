@@ -1708,6 +1708,67 @@ thousands of times larger.
 seen in this project so far has been exponential, so `0.1` could still diverge later in a full
 100,000-step run. That full run is the real test, launched now.
 
+## Report 02 vs. the actual reward code: a real discrepancy found and fixed, not just dead config (2026-09-10)
+
+While auditing the config for genuinely dead/unused keys (in the same pass that found
+`env.max_inventory` is declared but never read anywhere), two more flagged keys turned out to be
+something much more serious than dead config: `reward_dampening_eta` and `open_close_weight`.
+
+**Report 02 explicitly describes the reward as implementing all five of AMM-ORL's components**,
+with exact formulas: `R_t = TP_t + DP_t + OCR_t + IP_t + SP_t`, where `DP_t = HP_t - max(0,
+eta*HP_t)` is the asymmetrically-dampened holding PnL and `OCR_t` is the open/close shaping term.
+**The actual code never implemented either one.** Checked the full git history of
+`episode_construction_full.py`'s reward line, not just the current version: from its very first
+commit through every subsequent change, the formula has always been `trading_pnl + holding_pnl
+(raw, undampened) + inventory_cost` (+ `spread_cost`/`txn_cost` added later) -- DP and OCR were
+never present at any point. This is not a regression; the report's description was never matched
+by the implementation, from the start. `reward_dampening_eta`/`open_close_weight` were declared in
+the config with fully-worked-out formulas in their own comments, describing exactly what they
+should do, but neither was ever actually wired into the reward computation -- confirmed with a
+repo-wide search (`grep -rn "dampen\|OCR\|open_close"` across all of `src/`) turning up zero
+implementation.
+
+**What this does and doesn't affect**: every training run in this project so far -- all ~19+ full
+and diagnostic runs across the entire CQL/Cal-QL debugging saga -- used the same (undampened,
+no-OCR) reward. Every diagnostic conclusion reached during that saga (the critic-divergence
+mechanism, the `conservative_weight=5.0` flattening finding, the calibration sweep) remains
+internally consistent, since all of it measured the same actual reward function throughout, just
+not the one the report describes. This is a documentation/implementation mismatch discovered
+during a routine cleanup pass, not a hidden variable that silently corrupted the debugging already
+done.
+
+**Fix**: implemented both missing terms in `episode_construction_full.py`. `holding_pnl` is now
+dampened (`HP_t - max(0, eta*HP_t)`) *after* the existing winsorization, not instead of it --
+AMM-ORL's dampening only reduces the favourable tail (`max(0, eta*HP_t)` is zero whenever `HP_t`
+is negative), so it does not by itself protect against the large adverse holding swings the
+winsorization already exists for; the two are complementary. Added `open_close_reward`
+(`open_close_weight * (|Inv_{t-1}| - |Inv_t|)`, zero whenever `Inv_{t-1}=0`), matching AMM-ORL's
+own piecewise definition exactly. Verified both formulas on a small synthetic example before
+touching real data: dampening shrinks positive holding-PnL values to ~1% of their raw value while
+leaving negative ones completely untouched (matches the asymmetric intent exactly), and OCR is
+zero when starting flat, positive when moving back toward flat, negative when growing further from
+flat.
+
+`reward_dampening_eta` and `open_close_weight` moved from `agent:` to `env:` in
+`configs/base.yaml` while fixing this -- they are reward-formula constants consumed by episode
+construction, not CQL/agent hyperparameters, and living under `agent:` (alongside genuinely
+CQL-specific settings) likely contributed to them being declared but never actually checked
+against the reward computation for this long. `env.max_inventory` (confirmed genuinely dead, never
+read anywhere in the codebase, no formula ever referenced it) was deleted in the same pass.
+
+**This requires a full corpus rebuild and full retrain from scratch** -- `bid_offset`/`ask_offset`
+and now `holding_pnl`/`open_close_reward`/`reward` are all baked into the per-hour episode parquet
+files, so every existing file is stale under the corrected reward. This does NOT invalidate any of
+the CQL/Cal-QL methodology work (alpha, temp, weight_decay, swish, gradient clipping,
+conservative_weight calibration) -- all of that remains valid and is expected to carry over, since
+none of it depended on the specific composition of the reward, only on its general shape
+(dense-but-modest action-dependent signal, dominated by a state-driven component). The currently-
+running `conservative_weight=0.1` validation (trained on the OLD, incomplete reward) is being kept
+running to completion anyway, since its loss-divergence-rate question is a property of the CQL
+mechanism that should transfer regardless of the reward's exact composition -- but its backtest/
+policy result will need to be re-validated once retrained on the corrected reward, not treated as
+final.
+
 ## Downstream todo list (matches the dependency graph above)
 
 | Node | Item | Status |

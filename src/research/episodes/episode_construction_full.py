@@ -308,6 +308,24 @@ def process_day_coin(date, coin, tick_ms=None, hour_range=None):
         # tail (e.g. a candidate holding a very large real position through a real price move).
         ep['trading_pnl'] = ep['trading_pnl'].clip(-TRADING_PNL_CAP[coin], TRADING_PNL_CAP[coin])
         ep['holding_pnl'] = ep['holding_pnl'].clip(-HOLDING_PNL_CAP[coin], HOLDING_PNL_CAP[coin])
+        # AMM-ORL's asymmetric dampening (their eta), applied AFTER the winsorization above, not
+        # instead of it (2026-09-10 fix -- this term, and OCR below, were specified in Report 02's
+        # own description of the reward formula, with exact formulas and a literature-cited eta
+        # value, but were never actually wired into this computation until now, a real
+        # discrepancy caught only once the reward formula was checked line-by-line against the
+        # report's claims). Dampening ONLY reduces the positive tail (max(0, eta*HP_t) is zero
+        # whenever HP_t is negative), so it does not by itself protect against the large adverse
+        # holding swings the winsorization above exists for; the two are complementary, not
+        # redundant, which is why winsorization runs first and dampening applies on top of the
+        # already-winsorized value.
+        ep['holding_pnl'] = ep['holding_pnl'] - np.maximum(0, ENV['reward_dampening_eta'] * ep['holding_pnl'])
+        # Open/close reward (AMM-ORL's OCR_t): rewards moving inventory away from zero when flat,
+        # and back toward zero when already holding a position -- zero whenever the previous tick
+        # was already flat, matching AMM-ORL's own piecewise definition exactly rather than an
+        # approximation.
+        inv_prev = ep.groupby(hour_block)['inventory'].shift(1).fillna(0)
+        ep['open_close_reward'] = ENV['open_close_weight'] * np.where(
+            inv_prev == 0, 0.0, inv_prev.abs() - ep['inventory'].abs())
         # Normalized by this coin's own inventory scale (IQR of real |inventory|, see
         # INVENTORY_SCALE above) -- NOT applied to holding_pnl above, which is genuine dollar
         # PnL from holding a real position through a real price move and should stay in actual
@@ -316,8 +334,8 @@ def process_day_coin(date, coin, tick_ms=None, hour_range=None):
         ep['inventory_cost'] = -ENV['inventory_penalty'] * (ep['inventory'] / inv_scale) ** 2
         ep['spread_cost'] = -ENV['spread_penalty'] * ep['quoted_spread'].fillna(0)
         ep['txn_cost'] = -(ENV['transaction_cost_bps'] / 1e4) * fills['traded_notional'].values
-        ep['reward'] = (ep['trading_pnl'] + ep['holding_pnl'] + ep['inventory_cost']
-                         + ep['spread_cost'] + ep['txn_cost'])
+        ep['reward'] = (ep['trading_pnl'] + ep['holding_pnl'] + ep['open_close_reward']
+                         + ep['inventory_cost'] + ep['spread_cost'] + ep['txn_cost'])
         ep = ep.reset_index(names='tick_time')
 
         # split this one candidate's frame by hour and append each hour's rows to that hour's

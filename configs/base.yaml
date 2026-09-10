@@ -60,10 +60,31 @@ env:
                            # real runs have always passed --tick-ms 70 explicitly on the command
                            # line; this is its default fallback so a bare run without that flag
                            # matches the real design instead of silently reverting to 30s.
-  max_inventory: 10        # max position in base units
   inventory_penalty: 1.0e-4  # lambda for inventory risk (explicit decimal: bare "1e-4" parses as
                               # a YAML string, not a float, under PyYAML's safe_load)
   spread_penalty: 1.0e-3     # penalty for quoting too wide (same fix)
+  reward_dampening_eta: 0.99   # AMM-ORL's own reported experimental value (their eta, dampens
+                                # holding PnL: DP_t = HP_t - max(0, eta*HP_t)) -- not to be
+                                # confused with the AS benchmark's risk-aversion eta (Report 02
+                                # Section 8). Moved here from agent: (2026-09-10) -- this is a
+                                # reward-formula constant consumed by episode_construction_full.py,
+                                # not a CQL/agent hyperparameter; it was declared under agent: with
+                                # a fully-worked-out formula in its own comment but never actually
+                                # wired into the reward computation, a real discrepancy against
+                                # Report 02's description caught only once the reward formula was
+                                # checked line-by-line against the report's claims. Now genuinely
+                                # consumed -- see DP_t in episode_construction_full.py. To be tuned
+                                # on the validation folds, not assumed final (Report 02 Section 4).
+  open_close_weight: 1.0       # AMM-ORL's own reward (their Eq. 6, R_t = TP_t + DP_t + OCR_t +
+                                # IP_t + SP_t) does not actually give OCR a separate tunable
+                                # weight at all -- it is summed with implicit weight 1, not a
+                                # literature-cited hyperparameter value the way eta above is. Set
+                                # to 1.0 to match their formula exactly rather than inventing a
+                                # number. Moved here from agent: alongside reward_dampening_eta,
+                                # same reason (reward-formula constant, not an agent hyperparameter,
+                                # and previously declared but never actually wired in -- see that
+                                # comment for the full story). Now genuinely consumed -- see OCR_t
+                                # in episode_construction_full.py.
   transaction_cost_bps: 1.5  # maker fee in basis points
 
 agent:
@@ -267,18 +288,6 @@ agent:
   # NOT adopted from CreditRL: n_epochs=20 (this project uses training.n_steps=100_000 gradient
   # steps instead, since the per-fold dataset is orders of magnitude larger than CreditRL's);
   # q_func_factory='mean' (d3rlpy's own default already, nothing to override).
-  reward_dampening_eta: 0.99   # AMM-ORL's own reported experimental value (their eta, dampens
-                                # holding PnL: DP_t = HP_t - max(0, eta*HP_t)) -- not to be
-                                # confused with the AS benchmark's risk-aversion eta (Report 02
-                                # Section 8). To be tuned on the validation folds, not assumed
-                                # final (Report 02 Section 4).
-  open_close_weight: 1.0       # AMM-ORL's own reward (their Eq. 6, R_t = TP_t + DP_t + OCR_t +
-                                # IP_t + SP_t) does not actually give OCR a separate tunable
-                                # weight at all -- it is summed with implicit weight 1, not a
-                                # literature-cited hyperparameter value the way eta above is.
-                                # Set to 1.0 to match their formula exactly rather than inventing
-                                # a number; kept as its own config key so it can still be tuned
-                                # away from 1 later if the validation folds show a reason to.
 
 training:
   n_steps: 100_000
