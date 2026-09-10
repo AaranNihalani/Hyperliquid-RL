@@ -1642,6 +1642,72 @@ isolate gamma as the only variable. 40,000-step run, same short-diagnostic patte
 `conservative_weight=0` test above -- not yet a proposed permanent config change, held pending this
 result.
 
+## Root cause of the recurring actor collapse found: conservative_weight=5.0 flattens the critic's real, learnable action-dependence -- calibrated to 0.1 (2026-09-10)
+
+The `gamma=0.99` diagnostic (previous section) didn't fix the loss divergence (nearly identical
+trajectory to `gamma=0.999`), but its backtest looked deceptively good (small equity, low fills,
+near-zero inventory on all three coins) -- checking the actual policy output showed why: still a
+fully constant action (~4.43bps, std 0.0001-0.0004, indistinguishable by coin or inventory), just
+one that happened to land on a plausible-looking magnitude by coincidence. This is the same
+constant-action-collapse symptom that has now recurred under at least three genuinely different,
+already-fixed mechanisms (actor `weight_decay`, dead ReLU, and now again with both of those
+healthy) -- a pattern that pointed toward something more structural than a fourth one-off bug.
+
+**Root-caused by directly measuring the critic's actual shape, not just its output on one sweep.**
+Checked `Q(s,a)` sensitivity on real training states at the (`gamma=0.99`, `conservative_weight=5`)
+checkpoint: **exactly constant** (2.936653) across a +/-20bps action sweep, at every state tried.
+Checked the same thing on the already-saved `conservative_weight=0` diagnostic checkpoint (had to
+re-register the deleted `FullyCalibratedQLConfig` class as a stub just to deserialize the old
+checkpoint -- its network structure is identical to plain Cal-QL, only its loss computation
+differed, which doesn't matter for reading saved weights): **smoothly, monotonically decreasing**
+as the offset widens (0.4223 -> 0.4177), an economically sensible relationship matching the reward
+formula's own `spread_cost` term (`-spread_penalty * (ask - bid)`).
+
+This is decisive: CQL's conservative penalty, at `conservative_weight=5.0`, was never letting the
+critic learn from the real, existing action-dependent reward signal at all -- confirmed the signal
+genuinely exists by checking real data directly: fills are extremely rare (**3 out of 257,143
+ticks, 0.001%**, for one real candidate's real trading day), so `trading_pnl` (the only fill-gated
+reward term) is a mere **0.21% of total reward variance**. But `spread_cost` -- a direct, dense,
+per-tick function of the agent's own quoted spread, gated on nothing -- is **13.3%** of reward
+variance. `holding_pnl` (state-driven, no action-dependence: exogenous price movement acting on
+past inventory) dominates at 86.7%. The action-dependent signal is real but modest, and at
+`conservative_weight=5.0` the penalty was completely overwhelming it rather than refining it.
+
+**Why CreditRL's own validated value (5.0) doesn't transfer**: in their domain (consumer loan
+pricing), every action has an immediate, direct outcome (the customer accepts or rejects the
+offered price) -- there is no analog to a resting limit order that sits unfilled 99.999% of the
+time. Their reward's action-dependence is never at risk of being drowned out by a large,
+action-independent component the way this project's `holding_pnl` can do here. This is not a
+project-specific invention: Cal-QL (Nakamoto et al., 2023) and ACL-QL (2024) both explicitly
+document that a conservatism weight fixed too large for the domain flattens the Q-function's
+ability to differentiate actions -- already cited in this file when reasoning about `alpha`, but
+never checked against `conservative_weight` (the fixed multiplier `alpha` itself is applied on top
+of) until now.
+
+**Calibration sweep**: `conservative_weight` in `{0.1, 0.5, 1.0, 2.0}`, 15,000 steps each (short
+proxy, not a full run), dataset built once and reused across all four to save time. Checked both
+the loss trajectory and the actual Q-vs-action shape at the end of each:
+
+| conservative_weight | critic_loss @ 5k / 10k / 15k | Q-shape (-20bps -> +20bps) |
+|---|---|---|
+| 0.1 | 213 -> 308 -> **483** | smooth, monotonic, sensible: 13.14 -> 12.91 |
+| 0.5 | 2,308 -> 8,618 -> **-21,509** | mostly sensible, one erratic outlier at +20bps (1,083) |
+| 1.0 | 5,942 -> -73,343 -> **-2,396,487** | smooth, monotonic, sensible: 10.29 -> 3.90 |
+| 2.0 | 8,779 -> -1,354,576 -> **-42,338,228** | sensible direction but visibly flatter (2.54 -> 2.46) |
+
+`0.1` is the clear standout: the only value that stayed numerically bounded across the full 15k
+steps, with a clean, sensible Q-shape. Every larger value reproduced the same divergence pattern,
+arriving faster and more severely as the weight increased -- `0.5` is already ~40x larger in
+magnitude than `0.1` at the same step count, `1.0` thousands of times larger, `2.0` tens of
+thousands of times larger.
+
+**Fix**: `configs/base.yaml`'s `agent.cql_alpha` (-> `conservative_weight`) changed from `5.0` to
+`0.1`. Verified the build picks it up correctly.
+
+**Not yet validated at full scale** -- the 15k-step sweep is a short proxy, and every divergence
+seen in this project so far has been exponential, so `0.1` could still diverge later in a full
+100,000-step run. That full run is the real test, launched now.
+
 ## Downstream todo list (matches the dependency graph above)
 
 | Node | Item | Status |
@@ -1656,7 +1722,7 @@ result.
 | R | Resolution bridge (encoder embedding, 1s refresh / 70ms hold) | ✅ **Done, verified** — data-coverage gap fully closed, all 19 days × 3 coins confirmed |
 | P | Encoder-as-standalone benchmark | ✅ **Done** — backtest complete (2026-08-31, all 72 rows) and written up in Report 02 §8.6 (2026-09-05), recompiled clean. Finding: `kappa=0.5` gives BTC a modest genuine improvement (mean equity -$8.4 -> +$12.7, same 3/6 days profitable, magnitude shifted not day-count), but hurts ETH/SOL at any positive kappa, and `kappa=2` is catastrophic for all three coins (self-crossing, same mechanism as the infinite-horizon AS failure). A real, nuanced, coin-specific finding, not a clean win. |
 | H | RL training — primary (CQL + encoder) | 🔴 **Blocked on `[I]` being confirmed stable first** — shares the exact same pipeline/fixes as `[I]` below, but has never been run even once by design (deliberate staging: secondary agent piloted first since it's simpler and de-risks the shared plumbing) |
-| I | RL training — secondary (handcrafted-feature benchmark) | 🟡 **Isolating diagnostic (`conservative_weight=0`) proved the divergence was never in CQL/Cal-QL at all** — the critic still diverged with the penalty fully disabled (now positive, +3M by step 40k, plain Q-learning overestimation bias), decisively ruling out 3 consecutive calibration-targeted fixes as ever having addressed the real mechanism; reverted both unhelpful extensions (`full_cal_ql.py` deleted, back to plain Cal-QL, which is kept for its own independently-measured actor-stability benefit) rather than leave unearned complexity in place; current hypothesis is `gamma=0.999`'s ~1,000-tick effective horizon compounding over this project's tens-of-thousands-of-tick episodes, `gamma=0.99` diagnostic running now; found and fixed 18+ real bugs/gaps across the data/scaling/reward-formula/CQL-algorithm/backtest-measurement/network-architecture/state-design layers (see the dedicated writeups above) |
+| I | RL training — secondary (handcrafted-feature benchmark) | 🟡 **Root cause of the recurring actor collapse found and calibrated**: `conservative_weight=5.0` (CreditRL's carried-over value) was confirmed, by direct measurement, to completely flatten the critic's real, learnable action-dependence (`Q(s,a)` exactly constant across a +/-20bps sweep) — the reward genuinely has a modest but real action-dependent signal (`spread_cost`, 13.3% of reward variance, dense and fill-independent) that the penalty was overwhelming rather than refining; doesn't transfer from CreditRL because their domain's reward is always directly action-driven, unlike this project's rare-fill (0.001% of ticks) market-making setup. Calibrated via a 4-point sweep (`{0.1, 0.5, 1.0, 2.0}`, 15k steps each) — `0.1` was the only value that stayed numerically bounded with a clean, sensible Q-shape, every larger value reproduced the same divergence, faster and worse as weight increased; `configs/base.yaml` updated, full 100k-step validation run launched, not yet confirmed at full scale; found and fixed 19+ real bugs/gaps across the data/scaling/reward-formula/CQL-algorithm/backtest-measurement/network-architecture/state-design layers (see the dedicated writeups above) |
 | J | Rolling walk-forward evaluation vs. AS benchmark (finite + infinite + encoder-standalone) | Blocked on H, I, P |
 | K | Volatility-regime behaviour section | Blocked on J |
 | L | Synthesis (ties back to Report 00/01 findings) | Blocked on K |

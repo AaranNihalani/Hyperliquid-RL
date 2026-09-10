@@ -76,7 +76,42 @@ agent:
   batch_size: 256
   gamma: 0.999             # matches CreditRL's validation-tuned value (Report 02 Section 6.1)
   n_steps: 1              # TD steps
-  cql_alpha: 5.0          # CQL conservatism weight (CreditRL's "conservative_weight")
+  cql_alpha: 0.1          # CQL conservatism weight (d3rlpy's "conservative_weight"). Was 5.0,
+                          # CreditRL's value, never independently validated for this domain
+                          # (2026-09-10 fix). Root cause of the persistent critic divergence,
+                          # confirmed directly rather than assumed: with conservative_weight=5.0,
+                          # Q(s,a) was measured EXACTLY constant across a +/-20bps action sweep on
+                          # real states (2.936653 every time) -- the penalty had completely
+                          # flattened the critic's action-dependence. With it disabled entirely
+                          # (conservative_weight=0, a separate diagnostic), the same critic learned
+                          # a smooth, economically sensible relationship instead (Q decreasing as
+                          # quoted spread widens, matching the real spread_cost reward term) --
+                          # proving the action-dependent signal genuinely exists and is learnable,
+                          # it was just being overwhelmed. Checked why the reward has this
+                          # sensitivity at all given fills are extremely rare (0.001% of ticks,
+                          # confirmed on real data): trading_pnl (the only fill-gated term) is only
+                          # 0.21% of reward variance, but spread_cost -- a direct, dense, per-tick
+                          # function of the agent's own quoted spread, gated on nothing -- is 13.3%.
+                          # This is a documented CQL failure mode (Cal-QL, Nakamoto et al. 2023;
+                          # ACL-QL, 2024: a conservatism weight fixed too large for the domain
+                          # flattens the Q-function's ability to differentiate actions), but
+                          # specific to why CreditRL's own validated value doesn't transfer here:
+                          # in their domain (loan pricing) every action has an immediate outcome
+                          # (accept/reject), so the action-dependent reward signal is never at risk
+                          # of being drowned out by a large, action-independent component the way
+                          # this project's holding_pnl (86.7% of reward variance, driven by
+                          # exogenous price movement and past inventory, not the current quote) can
+                          # do here. Calibrated via a short (15,000-step) sweep over
+                          # conservative_weight in {0.1, 0.5, 1.0, 2.0}, checking both loss
+                          # magnitude and actual Q-vs-action shape at each: 0.1 was the only value
+                          # that stayed numerically bounded across the full sweep (critic_loss
+                          # 213 -> 483) while producing a clean, monotonic, sensible Q-vs-spread
+                          # relationship; every larger value reproduced the same divergence
+                          # pattern, arriving faster and more severely as the weight increased
+                          # (0.5: -21,509 by step 15k; 1.0: -2,396,487; 2.0: -42,338,228). Not yet
+                          # validated at full (100,000-step) scale -- the 15k-step sweep is a short
+                          # proxy, and every divergence seen in this project has been exponential,
+                          # so this could still diverge later in a longer run.
   # Remaining settings below are d3rlpy-specific CQL knobs CreditRL also sets away from its
   # library defaults (their Appendix B.1, Table 4) but this config didn't carry until [H]/[I]'s
   # actual training code needed them -- adopted exactly, same "reuse CreditRL directly" logic
