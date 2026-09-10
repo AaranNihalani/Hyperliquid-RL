@@ -1769,6 +1769,23 @@ mechanism that should transfer regardless of the reward's exact composition -- b
 policy result will need to be re-validated once retrained on the corrected reward, not treated as
 final.
 
+**What is a fact vs. a carried-forward hypothesis going into the corrected-reward run.** Facts
+(architecture/optimizer mechanics, independent of what the reward numerically contains): QR
+quantile critic, Lagrangian alpha (tau=10), fixed temperature, zero actor weight_decay, swish
+activation, critic gradient clipping, bps-of-mid action space, gamma=0.999. These do not depend on
+reward composition and are not being re-litigated. Carried-forward hypothesis, NOT a validated
+constant: `conservative_weight=0.1`. That number was calibrated against the OLD reward's measured
+variance decomposition (holding_pnl 86.7% / spread_cost 13.3% / trading_pnl 0.2%). Dampening
+(shrinks holding_pnl's favourable tail) and OCR (a new, directly action-dependent term tied to
+inventory) change that mix -- most likely making the reward *more* action-sensitive, which could
+mean 0.1 is now too conservative, or could still be fine. We do not know until we measure it
+again. Accordingly, once this run produces checkpoints, we re-run the same two diagnostics that
+originally found the `conservative_weight=5.0` bug -- the `Q(s,a)` sensitivity sweep across an
+action range, and the per-checkpoint loss growth-RATE (must decay toward zero, not just stay
+smaller in absolute terms) -- against the new checkpoints, rather than assuming last time's
+number and last time's "looks bounded" read transfer unchanged. Only after both checks pass do we
+treat this run as validated and move to the AS-benchmark comparison.
+
 ## Downstream todo list (matches the dependency graph above)
 
 | Node | Item | Status |
