@@ -2071,3 +2071,58 @@ scaler, `conservative_weight=0.1`, same hyperparameters as the previous run othe
 rebuild needed (fix is in `cql_trainer.py`'s scaler logic only). Estimated completion ~15:40-16:00
 based on the consistent ~24min/10k-step pace measured across every prior run. On completion: rerun
 the inventory sweep, the Q(s,a) sensitivity sweep, and the backtest before marking `[I]` done.
+
+## Second retrain's backtest reveals a real reward-formula bug: spread_cost paid a bonus for an inverted quote (2026-09-11)
+
+The scaler-fixed retrain (100k steps, completed 15:36) finally showed genuinely flat, converged
+loss (critic_loss unchanged to within 0.3% across steps 70k-100k) and a real (if small) monotonic
+inventory response, confirming the scaler fix worked as intended. But its backtest was far worse
+than any prior run: BTC equity $1,874,981 with 325,341 fills and 1,442.55 final inventory (vs. the
+previous run's 31,659 fills / +48 inventory) -- a 10x fill-rate, 30x-inventory blowup, not an
+improvement.
+
+**First diagnostic**: an inventory sweep on the new checkpoint showed predicted actions with BOTH
+`bid_offset` and `ask_offset` negative (e.g. bid=-9.7, ask=-30.7bps). Given the sign convention
+(`bid_offset=(mid-own_bid)/mid`, `ask_offset=(own_ask-mid)/mid`), negative values mean the policy
+is choosing to bid above mid and ask below mid -- a crossed/marketable quote, not a passive one.
+
+**Second finding**: `backtest_policy.py`'s conversion (`max(0.0, action)`) silently substituted a
+*more extreme* action than requested -- a negative prediction didn't get rejected, it became a
+permanent zero-width quote sitting exactly at mid (guaranteed fill on nearly every tick), which is
+not equivalent to what a real -9bps crossing action would produce and is inconsistent with how
+that same action value was labeled during training. Fixed: negative predictions now pass through
+unchanged (only a genuine NaN, the original reason for the clamp, is replaced with 0.0). Re-ran
+the SAME checkpoint's backtest with this fix -- results got WORSE (BTC equity -$221,455, 334,870
+fills, 2,662.68 inventory), proving this wasn't a backtest-only artifact: the trained policy
+itself has learned a genuinely degenerate, real-money-losing near-permanent-crossing strategy.
+
+**Root cause, found by checking whether crossing states are mislabeled in the training data
+rather than assuming the policy is simply bad**: compared reward across negative-offset vs.
+normal-offset training ticks (real corpus, fold 5): negative-offset ticks average -0.099 reward
+vs. -0.212 for normal ticks; ticks with BOTH sides crossed average **+0.017** (positive). CQL
+correctly learned, from real logged data, that these states look attractive -- the labels
+themselves are the problem. Traced to the exact mechanism: `quoted_spread = own_ask - own_bid`
+uses independently-ffilled raw quotes per side, so a fast mid move can leave a candidate's stale
+ask below their stale bid (an inverted own-quote) before their next quote update catches up --
+confirmed on **8.7% of all ticks** in a real day, not a rare edge case. `spread_cost =
+-spread_penalty * quoted_spread`, left un-clipped, flips sign on these ticks: mean spread_cost
+**+0.058** (a reward) when `quoted_spread<0`, vs. a real cost of -0.868 otherwise. The reward
+formula was paying a bonus for an economically invalid, degenerate quote state, and the offline
+critic learned to chase it -- once the backtest was fixed to simulate that choice faithfully
+rather than substituting something even more extreme, the aggregate cost of chasing it at full-day
+scale (300k+ fills, from transaction costs alone) shows up as a large real loss.
+
+**Fix**: `episode_construction_full.py`'s `spread_cost` now floors `quoted_spread` at 0 before
+applying the penalty -- an inverted quote scores neutrally (same as a zero-width quote), never as
+a bonus, matching every other floor/clip convention already used in this reward (holding_pnl's
+dampening, inventory_cost's normalization). Verified directly: `spread_cost` is now `<= 0` on
+every tick checked, no exploit path remains in the formula.
+
+**This requires a third corpus rebuild + retrain** -- unlike the scaler and backtest-clamp fixes
+(config/harness-only, no corpus rebuild needed), `spread_cost` is a reward term baked into the
+per-hour episode parquet files, so this one does need the full ~2hr Stage 1 rebuild again before
+retraining. Plan: rebuild -> retrain (100k steps, same hyperparameters, conservative_weight=0.1
+already validated) -> re-run the full validation suite (loss growth-rate, Q-sensitivity sweep,
+inventory-conditioning sweep, backtest) -- specifically checking fill counts and inventory return
+to sane magnitudes and equity is economically plausible, not another exploit. Held pending
+explicit go-ahead before launching the ~6hr job (standing rule: no tmux launch without approval).

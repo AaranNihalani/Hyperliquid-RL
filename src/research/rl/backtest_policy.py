@@ -185,7 +185,21 @@ def run_policy_backtest(policy, date: str, coin: str, mode: str, encoder=None,
             # episode_construction_full.py), not raw dollars -- convert using the CURRENT mid at
             # this point in the backtest, since the same bps value corresponds to a different
             # dollar amount as price moves through the day.
-            bid_offset_bps, ask_offset_bps = max(0.0, float(action[0])), max(0.0, float(action[1]))
+            #
+            # 2026-09-11 fix: a NEGATIVE offset is not invalid -- it's a real, common label in the
+            # training data (~12% of bid/ask offsets in the real corpus are negative, a resting
+            # quote briefly lagging a fast-moving mid, median magnitude only ~4bps), and CQL/Cal-QL
+            # was trained on it as-is. Clamping it to 0.0 doesn't reject it -- it SUBSTITUTES a
+            # *more* extreme action (a permanent zero-width quote sitting exactly at mid, which
+            # fills on nearly every tick) than the one actually predicted, which is inconsistent
+            # with what the training reward attached to that same action value. Only a genuine NaN
+            # (the real failure case this clamp was originally guarding against, see
+            # _load_market_features's docstring) is replaced with 0.0; a real negative prediction
+            # is passed through unchanged so the simulated quote matches what the policy actually
+            # asked for.
+            bid_raw, ask_raw = float(action[0]), float(action[1])
+            bid_offset_bps = 0.0 if np.isnan(bid_raw) else bid_raw
+            ask_offset_bps = 0.0 if np.isnan(ask_raw) else ask_raw
             bid_offset, ask_offset = bid_offset_bps / 10000 * mid, ask_offset_bps / 10000 * mid
             bid, ask = mid - bid_offset, mid + ask_offset
             px = prices[j]

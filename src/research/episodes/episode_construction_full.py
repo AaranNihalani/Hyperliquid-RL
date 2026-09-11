@@ -332,7 +332,20 @@ def process_day_coin(date, coin, tick_ms=None, hour_range=None):
         # economic units; only this artificial regularization term is rescaled.
         inv_scale = max(INVENTORY_SCALE[coin], INVENTORY_SCALE_FLOOR)
         ep['inventory_cost'] = -ENV['inventory_penalty'] * (ep['inventory'] / inv_scale) ** 2
-        ep['spread_cost'] = -ENV['spread_penalty'] * ep['quoted_spread'].fillna(0)
+        # quoted_spread = own_ask - own_bid can go NEGATIVE (2026-09-11 fix, confirmed on 8.7% of
+        # all ticks in a real day): own_bid/own_ask are independently ffilled from the candidate's
+        # last quote update on each side, so a fast mid move can leave their stale ask below their
+        # stale bid (an inverted/crossed own-quote) before the next update catches up. Un-clipped,
+        # -spread_penalty*quoted_spread flips sign on these ticks and pays a REWARD for an inverted
+        # quote (confirmed directly: mean spread_cost was +0.058 when quoted_spread<0, vs a real
+        # cost of -0.868 otherwise) -- this is exactly what a trained policy learned to chase,
+        # producing a degenerate near-permanent-crossing strategy that (once a separate backtest
+        # clamp bug was also fixed) produced real, large losses at full-day scale from the
+        # resulting transaction-cost volume. Floored at 0: an inverted quote scores neutrally (the
+        # same as a zero-width quote), never as a bonus -- it should never be rewarded, only ever
+        # cost nothing or cost something, matching every other floor/clip convention already used
+        # in this reward (holding_pnl's dampening, the inventory_cost normalization).
+        ep['spread_cost'] = -ENV['spread_penalty'] * ep['quoted_spread'].clip(lower=0).fillna(0)
         ep['txn_cost'] = -(ENV['transaction_cost_bps'] / 1e4) * fills['traded_notional'].values
         ep['reward'] = (ep['trading_pnl'] + ep['holding_pnl'] + ep['open_close_reward']
                          + ep['inventory_cost'] + ep['spread_cost'] + ep['txn_cost'])
