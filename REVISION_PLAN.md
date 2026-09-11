@@ -2167,3 +2167,7 @@ choice and costs more).
 **Fourth corpus rebuild + retrain required** (spread_cost is baked into the parquet files). At
 Aaran's explicit direction, committing directly to the full 100k-step run again rather than a
 shorter intermediate check first.
+
+**Launched** 2026-09-11 22:58 (tmux `full_pipeline_v3`, log `/tmp/full_pipeline_v3_20260911.log`).
+Estimated: Stage 1 (corpus rebuild) done ~00:58 (2026-09-12), Stage 2 (retrain) done ~04:58
+(2026-09-12), based on the consistent pace measured all session. This will be an overnight run.
