@@ -2126,3 +2126,9 @@ already validated) -> re-run the full validation suite (loss growth-rate, Q-sens
 inventory-conditioning sweep, backtest) -- specifically checking fill counts and inventory return
 to sane magnitudes and equity is economically plausible, not another exploit. Held pending
 explicit go-ahead before launching the ~6hr job (standing rule: no tmux launch without approval).
+
+**Launched** 2026-09-11 16:45 (tmux `full_pipeline_v2`, log `/tmp/full_pipeline_v2_20260911.log`)
+-- corpus rebuild (spread_cost fix included) then full 100k-step retrain, same hyperparameters as
+every `[I]` run this session (`conservative_weight=0.1`, fixed inventory scaler, corrected
+dampening/OCR reward). Estimated: Stage 1 done ~18:45, Stage 2 (retrain) done ~22:45-23:00, based
+on the consistent pace measured across every prior run this session.
