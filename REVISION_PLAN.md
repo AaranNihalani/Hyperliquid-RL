@@ -2063,3 +2063,11 @@ backtest before marking `[I]` done. Given the compute cost of a full 100k-step r
 project's history of needing more than one attempt per fix, run a shorter check first (e.g.
 30k-40k steps) to confirm the fix actually produces real inventory-skewing behavior before
 committing to the full budget again.
+
+**Update**: at Aaran's explicit direction, committed directly to the full 100k-step retrain
+rather than the shorter check first. Launched 2026-09-11 11:39 (tmux `rl_i_retrain`, log
+`/tmp/rl_i_retrain_20260911.log`) -- secondary agent, fold 5, corrected reward, fixed inventory
+scaler, `conservative_weight=0.1`, same hyperparameters as the previous run otherwise. No corpus
+rebuild needed (fix is in `cql_trainer.py`'s scaler logic only). Estimated completion ~15:40-16:00
+based on the consistent ~24min/10k-step pace measured across every prior run. On completion: rerun
+the inventory sweep, the Q(s,a) sensitivity sweep, and the backtest before marking `[I]` done.
