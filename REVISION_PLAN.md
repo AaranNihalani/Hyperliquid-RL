@@ -2132,3 +2132,38 @@ explicit go-ahead before launching the ~6hr job (standing rule: no tmux launch w
 every `[I]` run this session (`conservative_weight=0.1`, fixed inventory scaler, corrected
 dampening/OCR reward). Estimated: Stage 1 done ~18:45, Stage 2 (retrain) done ~22:45-23:00, based
 on the consistent pace measured across every prior run this session.
+
+## Third retrain's results (completed 22:39): loss converges cleanly, but the exploit persists -- the floor-at-0 fix was insufficient
+
+Loss trajectory finally shows the cleanest convergence yet: critic_loss flat to within 0.4% across
+steps 70k-100k (15,149 -> 15,162 -> 15,126 -> 15,064; +2.3%, +0.1%, -0.2%, -0.4%). Criterion #1 of
+the `[I]` sign-off gate (loss growth-rate genuinely decays to flat) passes cleanly for the first
+time.
+
+**Backtest still fails the gate, decisively**, against the median-anchored bounds derived from
+real historical candidates on the same test day (BTC <=~2, ETH <=~50, SOL <=~700): BTC final
+inventory 984.27 (492x target, 5.6x even the old too-generous tail-based ceiling of 174), ETH
+4,141.00 (83x target), SOL 54,642.00 (78x target). Fill counts fell from the previous run (BTC
+100,659 vs. 334,870) but are still ~3x the very first, pre-scaler-fix run's 31,659 -- the
+floor-at-0 `spread_cost` fix reduced the exploit's intensity without removing it.
+
+**Root cause of why flooring wasn't enough, confirmed by direct measurement**: flooring
+`quoted_spread` at 0 does remove the outright bonus (both-sides-crossed ticks now average -0.012
+reward, not +0.017), but it makes `spread_cost` exactly **0.000000** on every inverted tick
+(confirmed directly on real data) vs. a real cost of -0.878 otherwise -- an inverted/crossed quote
+became the CHEAPEST possible outcome under this term, cheaper than any valid positive-width quote.
+Economically backwards: a crossing quote is a marketable order guaranteeing immediate,
+adverse-selection-prone execution, which is worse than a wide passive quote, not better, so it
+should never be the free/cheapest option.
+
+**Fix**: `spread_cost` now penalizes `quoted_spread.abs()` instead of flooring it -- a spread of
+-50 costs the same as +50. Verified directly: crossing ticks now cost a real, nonzero average of
+-0.052 (vs -0.878 for normal ticks) -- still statistically cheaper on average, but no longer free,
+and the remaining gap is now economically defensible rather than a bug (most real crossings are
+small, lag-induced artifacts with a correspondingly small |quoted_spread|, so a small cost for a
+small, incidental mistake is reasonable; a deliberately wide resting quote is a larger, deliberate
+choice and costs more).
+
+**Fourth corpus rebuild + retrain required** (spread_cost is baked into the parquet files). At
+Aaran's explicit direction, committing directly to the full 100k-step run again rather than a
+shorter intermediate check first.

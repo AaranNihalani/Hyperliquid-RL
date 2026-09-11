@@ -341,11 +341,29 @@ def process_day_coin(date, coin, tick_ms=None, hour_range=None):
         # cost of -0.868 otherwise) -- this is exactly what a trained policy learned to chase,
         # producing a degenerate near-permanent-crossing strategy that (once a separate backtest
         # clamp bug was also fixed) produced real, large losses at full-day scale from the
-        # resulting transaction-cost volume. Floored at 0: an inverted quote scores neutrally (the
-        # same as a zero-width quote), never as a bonus -- it should never be rewarded, only ever
-        # cost nothing or cost something, matching every other floor/clip convention already used
-        # in this reward (holding_pnl's dampening, the inventory_cost normalization).
-        ep['spread_cost'] = -ENV['spread_penalty'] * ep['quoted_spread'].clip(lower=0).fillna(0)
+        # resulting transaction-cost volume.
+        #
+        # First fix attempt (2026-09-11, superseded): floored quoted_spread at 0 before the
+        # penalty. This removed the outright bonus (confirmed: mean reward for a both-sides-crossed
+        # tick went from +0.017 to -0.012) but did NOT fix the underlying incentive -- flooring
+        # makes spread_cost exactly 0.0 on every inverted tick (confirmed directly: mean
+        # spread_cost was exactly 0.000000 when quoted_spread<0, vs -0.878 otherwise), which makes
+        # an inverted/crossed quote the CHEAPEST possible outcome under this term, cheaper than any
+        # real, valid positive-width quote. Retrained on this "fix": critic_loss converged cleanly
+        # (flat to within 0.4% across steps 70k-100k) but the backtest still showed the same
+        # exploit, just damped (BTC fill count fell from 334,870 to 100,659, but final inventory
+        # was still 984 vs. a real, median-anchored target of ~2) -- the floor reduced the size of
+        # the incentive without removing it.
+        #
+        # Second fix (this one): penalize the ABSOLUTE value of quoted_spread instead of flooring
+        # it. Economically, an inverted quote is not "the tightest, safest possible quote" (what
+        # flooring-at-0 implicitly treated it as) -- it is a marketable order guaranteeing
+        # immediate, adverse-selection-prone execution, which is worse than a wide passive quote,
+        # not better. Penalizing |quoted_spread| makes a spread of -50 cost the same as +50,
+        # removing the "free" floor this term offered to crossing while keeping the formula's
+        # original intent (penalize deviation from a sensible, moderate resting spread) intact and
+        # symmetric.
+        ep['spread_cost'] = -ENV['spread_penalty'] * ep['quoted_spread'].abs().fillna(0)
         ep['txn_cost'] = -(ENV['transaction_cost_bps'] / 1e4) * fills['traded_notional'].values
         ep['reward'] = (ep['trading_pnl'] + ep['holding_pnl'] + ep['open_close_reward']
                          + ep['inventory_cost'] + ep['spread_cost'] + ep['txn_cost'])
