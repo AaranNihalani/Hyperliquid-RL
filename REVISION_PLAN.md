@@ -1878,3 +1878,55 @@ Plan around early October, not late September -- every "should be the last fix" 
 session has cost 1-3 extra days once actually checked, and `[J]` is the first time the corrected
 reward + calibrated `conservative_weight` gets stress-tested across 16 different market regimes
 rather than one pilot fold, which is exactly the kind of test that has found real problems before.
+
+## [I] re-validation results on the corrected reward (2026-09-11): does not pass -- likely needs recalibration
+
+The full pipeline (corpus rebuild + 100k-step train) completed cleanly at 2026-09-10 23:53, no
+errors. Ran the three checks committed to above against the resulting checkpoint
+(`experiments/20260910_235039_rl_pilot_secondary_fold5/policy.d3`, `d3rlpy_logs/CalQL_20260910195348`).
+
+**Loss growth-rate**: reproduces the same spike-then-decelerate shape seen on the old reward --
+critic loss accelerates through steps 60k-80k (+186%, +170%), then decelerates sharply to +9%,
++4% by 90k-100k; `conservative_loss` stayed bounded (141-224) the entire run; final critic loss
+(5,899) slightly lower than the old-reward run's (7,257). Consistent and repeatable, at least, but
+not a clean monotonic decay throughout.
+
+**Q(s,a) sensitivity** (5 states sampled across one BTC episode, final checkpoint): weak and
+non-monotonic -- Q spans only ~1% across a +/-20bps sweep and dips to a minimum around +5bps
+before ticking back up at +20bps. Better than the old `conservative_weight=5.0` collapse (exactly
+flat to 6 decimals) but much weaker than the clean monotonic shape found in the
+`conservative_weight=0` diagnostic. Predicted actions across the 5 states were also nearly
+identical (bid offset 32-41bps, ask offset 13-14bps) -- limited evidence of real
+state-differentiation, though this probe covered only one episode and 5 states, not a rigorous
+sweep across market regimes.
+
+**Reward variance re-decomposition** (BTC, 2025-12-11, 5 hour-files, corrected reward, real
+data) -- this is the load-bearing measurement: the mix shifted exactly as flagged as a
+possibility above, and the shift is large:
+- `holding_pnl`: 86.7% -> **67.1%** (dampening worked, shrank its dominance as intended)
+- `spread_cost`: 13.3% -> **32.4%** (the dense, action-dependent term nearly tripled its share of
+  total reward variance)
+- `open_close_reward`: **~0.0%** of variance -- present on 1.6% of ticks but negligible in
+  magnitude; implemented correctly but not contributing meaningful signal in practice
+- `trading_pnl`, `inventory_cost`, `txn_cost`: each ~0.1-0.2%, unchanged order of magnitude
+
+**Backtest** (2025-12-11): BTC ended the day at **+48 inventory**, ETH at **-26** -- large,
+one-directional positions, not the balanced quoting behaviour expected of a market maker.
+Consistent with the weak state-conditioning found in the Q-sweep.
+
+**Interpretation**: the action-dependent share of reward variance nearly tripled (13.3% ->
+32.4%+), but the policy's Q-sensitivity is still weak. This is the classic signature of
+`conservative_weight` now being *too high* for the new reward composition, not too low --
+`0.1` was calibrated against a reward where only ~13.5% of variance was action-dependent; a
+reward with ~32%+ action-dependent variance likely tolerates, and needs, a *smaller* weight to
+let the critic actually use the now-stronger signal. This is exactly the recalibration risk
+flagged before this run was launched, now confirmed with real measurement rather than
+speculation.
+
+**Verdict**: `[I]` does **not** pass validation on this checkpoint. Before touching `[H]`, re-run
+the `conservative_weight` calibration sweep (same method as before: build the corrected-reward
+dataset once, sweep `{0.02, 0.05, 0.1, 0.2}` -- shifted down from the old `{0.1, 0.5, 1.0, 2.0}`
+range since the signal is now stronger, not weaker -- 15k steps each, check both loss boundedness
+and `Q(s,a)` sensitivity/monotonicity at the end) against the corrected reward specifically,
+rather than assuming `0.1` and re-running the full 100k-step budget again on a value we now have
+direct evidence may be miscalibrated.
