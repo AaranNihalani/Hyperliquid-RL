@@ -30,6 +30,25 @@ ROBUST_K = 3.0  # bound width in "IQRs from the median" -- a standard robust-out
                 # value for this specific problem, revisit if verification still shows drift
 UNDERFLOW_FLOOR = 1e-6  # guards a near-zero IQR (e.g. a near-constant column) from blowing up
                         # the scaled range when dividing by it -- see build_cql_config's docstring
+MIN_COVERAGE = 0.95  # a median+/-ROBUST_K*IQR window is only a valid stand-in for "the real
+                     # range" if it actually contains almost all of the data; below this
+                     # coverage fraction, fall back to the true min/max instead (2026-09-11 fix --
+                     # `inventory` is bimodal, not merely noisy: 27.8% of ticks sit exactly at 0
+                     # (no position) while the rest sit at genuinely sustained large values once a
+                     # position is open, so its IQR (0.30) is tiny relative to its true range
+                     # (-2258 to +4697) without ever being literally near-zero -- the existing
+                     # `degenerate` guard below only catches IQR==0, not "IQR technically nonzero
+                     # but the resulting window still misses most of the real distribution", so
+                     # this recurrence of the same failure class documented above for
+                     # recent_return slipped through undetected. Confirmed by direct measurement:
+                     # the naive robust window covered only 60.9% of real inventory values, and a
+                     # perfectly ordinary inventory reading (2987) scaled to ~1658 instead of
+                     # [0,1] -- a saturating, out-of-distribution input on a huge share of
+                     # training data, which is the root cause of the trained actor showing almost
+                     # no inventory-conditioning (confirmed via a direct inventory sweep on the
+                     # trained checkpoint: action barely moved across the full real inventory
+                     # range). Every other observation column was checked and has >=95% coverage
+                     # already, so this fix is scoped to the one column that actually needs it.
 
 
 def _robust_bounds(values: np.ndarray) -> tuple:
@@ -77,6 +96,9 @@ def _robust_bounds(values: np.ndarray) -> tuple:
     hi = median + ROBUST_K * np.maximum(iqr, UNDERFLOW_FLOOR)
     obs_min = values.min(axis=0)
     obs_max = values.max(axis=0)
+    coverage = np.mean((values >= lo) & (values <= hi), axis=0)
+    low_coverage = coverage < MIN_COVERAGE
+    degenerate = degenerate | low_coverage
     lo[degenerate] = obs_min[degenerate]
     hi[degenerate] = obs_max[degenerate]
     flat = hi <= lo

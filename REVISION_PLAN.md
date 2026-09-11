@@ -2012,3 +2012,54 @@ policy could ride) -- worth checking directly (perturb only the inventory featur
 and confirm the actor's action responds) before treating `[I]`'s backtest result as final. `[I]`'s
 CQL/Cal-QL calibration itself (loss dynamics, conservative_weight) is now validated; the
 inventory-management question is the one remaining open item before marking `[I]` fully done.
+
+## Inventory-conditioning root cause found and fixed (2026-09-11): observation-scaler bug, not a CQL issue
+
+Ran the inventory-conditioning check as a pure inference-time diagnostic (no training, no GPU
+risk) on the full corrected-reward checkpoint (100k steps, `conservative_weight=0.1`): took a
+real state and swept only the inventory feature across the corpus's full observed range
+(-2258 to +4697), holding everything else fixed. Result: the actor's predicted action barely
+moved (`bid=5.946, ask=5.544` identical to 3 decimals across 5 of 9 sweep points) -- a genuine
+inventory-conditioning failure, not an artifact of the earlier probe (which had blindly used
+`episode[0]`, later confirmed to have zero inventory variation throughout -- a flawed probe,
+caught and replaced with this direct sweep).
+
+**Root cause, found by reading `_robust_bounds` in `src/agents/cql_trainer.py` rather than
+guessing**: the observation scaler's per-column bounds are set to `median +/- 3*IQR` (a robust-
+outlier convention), with a fallback to true min/max only when IQR is *literally* near-zero
+(`iqr < UNDERFLOW_FLOOR`). `inventory` is bimodal, not merely noisy -- confirmed by direct
+measurement: 27.8% of ticks sit at exactly 0 (no position), while the remaining ticks sit at
+genuinely sustained large values once a position is open (true range -2258 to +4697). Its IQR
+(0.30) is small in absolute terms without ever being literally zero, so the existing degenerate
+guard never fires, and the resulting `median +/- 3*IQR` window (`[-0.90, +0.90]`) covered only
+**60.9%** of real inventory values -- a perfectly ordinary reading like 2987 scaled to **~1658**
+instead of `[0,1]`, a massively saturating, out-of-distribution input fed into the network on a
+huge share of training data. This is the same failure class already documented and partially
+guarded against for `recent_return` (2026-09-07 fix) -- a heavy-tailed feature where the "typical
+middle 50%" badly underrepresents the true spread -- recurring here because the existing guard
+only checks for a literally-zero IQR, not "the window covers too little of the real
+distribution." Checked every other observation column for the same issue: all have >=95%
+coverage already, so this is isolated to `inventory` alone, not a systemic scaling bug.
+
+**Fix**: added a `MIN_COVERAGE = 0.95` check to `_robust_bounds` -- if the `median +/- 3*IQR`
+window contains less than 95% of the real data for a column, fall back to that column's true
+min/max, the same fallback already used for degenerate columns, just triggered by a coverage
+test instead of only an IQR-near-zero test. Verified directly: `inventory`'s scaler bound now
+spans its full true range (-2258 to +4697, 100% coverage); every other column's bounds are
+unchanged (confirmed by direct comparison, all still using their normal robust windows).
+
+**This requires a retrain of `[I]`** -- the observation scaler is fit once at the start of
+training and baked into the checkpoint, so this fix cannot be applied retroactively to any
+existing checkpoint. Does NOT require a corpus rebuild (the fix is in `cql_trainer.py`'s scaler
+logic, not the episode data itself) and does not affect the `conservative_weight=0.1` finding
+above (that sweep's actions/Q-values were affected by this same scaling bug too, but the relative
+comparison across `{0.02, 0.05, 0.1, 0.2}` should still hold directionally since all four used
+the same, now-fixed scaler code -- worth a light re-check after the retrain, not a full re-sweep,
+given the bug affected all four sweep runs identically).
+
+**Plan**: retrain `[I]` (secondary agent, fold 5, corrected reward, `conservative_weight=0.1`,
+now with the fixed inventory scaler) and re-run both the inventory-sweep diagnostic and the
+backtest before marking `[I]` done. Given the compute cost of a full 100k-step run and this
+project's history of needing more than one attempt per fix, run a shorter check first (e.g.
+30k-40k steps) to confirm the fix actually produces real inventory-skewing behavior before
+committing to the full budget again.
