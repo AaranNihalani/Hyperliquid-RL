@@ -1800,7 +1800,7 @@ treat this run as validated and move to the AS-benchmark comparison.
 | R | Resolution bridge (encoder embedding, 1s refresh / 70ms hold) | ✅ **Done, verified** — data-coverage gap fully closed, all 19 days × 3 coins confirmed |
 | P | Encoder-as-standalone benchmark | ✅ **Done** — backtest complete (2026-08-31, all 72 rows) and written up in Report 02 §8.6 (2026-09-05), recompiled clean. Finding: `kappa=0.5` gives BTC a modest genuine improvement (mean equity -$8.4 -> +$12.7, same 3/6 days profitable, magnitude shifted not day-count), but hurts ETH/SOL at any positive kappa, and `kappa=2` is catastrophic for all three coins (self-crossing, same mechanism as the infinite-horizon AS failure). A real, nuanced, coin-specific finding, not a clean win. |
 | H | RL training — primary (CQL + encoder) | 🔴 **Blocked on `[I]` being confirmed stable first** — shares the exact same pipeline/fixes as `[I]` below, but has never been run even once by design (deliberate staging: secondary agent piloted first since it's simpler and de-risks the shared plumbing) |
-| I | RL training — secondary (handcrafted-feature benchmark) | 🟡 **Root cause of the recurring actor collapse found and calibrated**: `conservative_weight=5.0` (CreditRL's carried-over value) was confirmed, by direct measurement, to completely flatten the critic's real, learnable action-dependence (`Q(s,a)` exactly constant across a +/-20bps sweep) — the reward genuinely has a modest but real action-dependent signal (`spread_cost`, 13.3% of reward variance, dense and fill-independent) that the penalty was overwhelming rather than refining; doesn't transfer from CreditRL because their domain's reward is always directly action-driven, unlike this project's rare-fill (0.001% of ticks) market-making setup. Calibrated via a 4-point sweep (`{0.1, 0.5, 1.0, 2.0}`, 15k steps each) — `0.1` was the only value that stayed numerically bounded with a clean, sensible Q-shape, every larger value reproduced the same divergence, faster and worse as weight increased; `configs/base.yaml` updated, full 100k-step validation run launched, not yet confirmed at full scale; found and fixed 19+ real bugs/gaps across the data/scaling/reward-formula/CQL-algorithm/backtest-measurement/network-architecture/state-design layers (see the dedicated writeups above) |
+| I | RL training — secondary (handcrafted-feature benchmark) | 🟡 **CQL/Cal-QL calibration validated on the corrected reward; one open item remains (inventory imbalance).** Root cause of the original actor-collapse found and calibrated (`conservative_weight=5.0` flattened the critic's action-dependence; recalibrated to `0.1`). After the reward-formula fix (dampening + OCR), re-validated from first principles rather than assuming the old result transferred: (1) the critic_loss "spike" at steps 60k-80k is confirmed, via direct per-checkpoint Q-magnitude measurement, to be TD-bootstrap convergence (mean(Q) plateaus by 90k-100k), not divergence; (2) a fresh calibration sweep on the corrected reward (`{0.02, 0.05, 0.1, 0.2}`) confirms `0.1` remains well-calibrated -- not measurably worse than smaller values, while `0.2` is confirmed too high (Q-sensitivity sign inverts, actions become erratic). `configs/base.yaml` unchanged. Still open: the full 100k-step run's backtest showed large one-directional inventory buildup (BTC +48, ETH -26) -- not explained by `conservative_weight` per the sweep above, needs a direct inventory-conditioning check before `[I]` is fully done; found and fixed 19+ real bugs/gaps across the data/scaling/reward-formula/CQL-algorithm/backtest-measurement/network-architecture/state-design layers (see the dedicated writeups above) |
 | J | Rolling walk-forward evaluation vs. AS benchmark (finite + infinite + encoder-standalone) | Blocked on H, I, P |
 | K | Volatility-regime behaviour section | Blocked on J |
 | L | Synthesis (ties back to Report 00/01 findings) | Blocked on K |
@@ -1973,3 +1973,42 @@ calibration given a measured variance-mix shift", not "fix a divergence bug".
 checking `Q(s,a)` sensitivity/monotonicity across 5 states per value (not just one, given the
 earlier single-state probe understated how flat or non-flat the actor's behavior really is).
 Estimated completion ~10:15-10:30 based on the prior sweep's per-config pace (~36 min/config).
+
+## Corrected-reward calibration sweep results (2026-09-11, 07:47-10:17): 0.1 confirmed, not lowered
+
+All 4 values (`{0.02, 0.05, 0.1, 0.2}`, 15k steps each, corrected-reward corpus, 5-state Q(s,a)
+sweep per value) completed. Result:
+
+| `conservative_weight` | Q-range across the 5 states | Monotonic direction | Predicted actions |
+|---|---|---|---|
+| 0.02 | 0.07-0.15 | decreasing (correct sign) | small, state-varying (-5 to +4 bps) |
+| 0.05 | 0.04-0.10 | decreasing (correct sign) | small, state-varying (-5 to +3 bps) |
+| **0.1 (current)** | 0.06-0.16 | decreasing (correct sign) | small, state-varying (-6 to +3 bps) |
+| 0.2 | 0.10-0.37 | **increasing (inverted sign)** | large, erratic (+7 to +23 bps) |
+
+`0.02`, `0.05`, and `0.1` are qualitatively equivalent -- similar Q-sensitivity magnitude, all
+correctly decreasing as the swept action widens the quoted spread (matches the reward's explicit
+`spread_cost` term, which penalizes wider spreads directly, so Q should fall as spread widens --
+the fact all three get this sign right is itself a sanity check that the critic learned the real
+incentive, not noise). `0.1` is not measurably worse than the smaller values tested. `0.2` is
+where it breaks: Q-sensitivity flips sign (wider quotes now score *higher*, contradicting the
+reward's actual structure) and predicted actions balloon and become erratic across states -- the
+same qualitative distortion signature as the original `conservative_weight=5.0` collapse, just
+now appearing at a much lower threshold given the reward's action-signal is stronger post-fix.
+
+**Conclusion: the concern that `0.1` might now be too high for the corrected reward is NOT
+supported by this sweep.** `configs/base.yaml`'s `conservative_weight: 0.1` is retained unchanged
+-- no config edit needed. This closes the recalibration question opened by the earlier
+variance-decomposition finding: the reward's action-signal share did genuinely triple, but `0.1`
+already sits comfortably within the range that uses that signal correctly; `0.2` is now a useful
+confirmed upper bound before the same flattening/distortion failure mode reappears.
+
+**Still open, not resolved by this sweep**: the full 100k-step run's backtest showed large
+one-directional inventory buildup (BTC +48, ETH -26) despite `conservative_weight=0.1` checking
+out here. Since this sweep confirms `0.1` isn't the cause of weak action-sensitivity, the
+inventory imbalance is more likely a separate issue -- e.g. insufficient inventory-conditioning
+in the actor, or a single-day fold-5 characteristic (a persistent one-day drift a directional
+policy could ride) -- worth checking directly (perturb only the inventory feature in the state
+and confirm the actor's action responds) before treating `[I]`'s backtest result as final. `[I]`'s
+CQL/Cal-QL calibration itself (loss dynamics, conservative_weight) is now validated; the
+inventory-management question is the one remaining open item before marking `[I]` fully done.
