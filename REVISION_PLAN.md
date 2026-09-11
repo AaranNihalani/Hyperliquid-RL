@@ -1930,3 +1930,46 @@ range since the signal is now stronger, not weaker -- 15k steps each, check both
 and `Q(s,a)` sensitivity/monotonicity at the end) against the corrected reward specifically,
 rather than assuming `0.1` and re-running the full 100k-step budget again on a value we now have
 direct evidence may be miscalibrated.
+
+## Root-cause correction (2026-09-11): the critic_loss "spike" is convergence, not divergence
+
+Before accepting "conservative_weight is now miscalibrated" as the full explanation, checked
+whether the critic_loss spike at steps 60k-80k (present in both the old- and corrected-reward
+100k-step runs) is a genuine unbounded divergence or an expected TD-bootstrap transient. Two
+checks, from first principles rather than another guess-and-retrain cycle:
+
+1. **Episode termination**: read `src/agents/rl_dataset.py` directly (lines 104-105) --
+   `terminal=True` is set correctly at the last tick of every episode (hour boundary), matching
+   the documented design decision (2026-08-30) that inventory hard-resets to zero at every hour
+   boundary, so there is nothing for CQL to bootstrap through across it. Ruled out: this is not
+   an unbounded-horizon bootstrap chain.
+2. **Direct Q-magnitude measurement across all 10 saved checkpoints** (corrected-reward run,
+   fixed 200-state probe set, each checkpoint's own predicted actions): mean(Q) trajectory is
+   10.05 -> 11.16 -> 11.38 -> 15.74 -> 20.36 -> 36.10 -> **263.78** -> 351.49 -> 358.49 -> 356.40
+   (steps 10k-100k). The big jump is entirely between 60k and 70k (+227.7); by the last two
+   checkpoints the change is +7.0 then **-2.1** -- i.e. Q has stabilized and even ticked down
+   slightly. This is convergence, not divergence: the critic starts under-estimating Q (small
+   values, an artifact of network initialization), makes one rapid correction to find its true
+   large-magnitude fixed point (expected given `gamma=0.999`'s ~1000-tick effective horizon,
+   which makes value convergence slow and back-loaded), then plateaus. `critic_loss`'s MSE spike
+   over the same steps is exactly this transition -- large prediction error while the target
+   itself is rapidly shifting scale, settling once both track the same large magnitude.
+   `conservative_loss` stayed flat throughout both runs (141-267), independently confirming the
+   CQL/Cal-QL penalty term was never the source of the spike.
+
+**Correction to the prior entry's framing**: "loss exploding to unbounded values" was an
+inaccurate characterization of this run -- it converges, and the training dynamics are behaving
+as textbook TD-bootstrap theory would predict for this gamma. No fix is needed for the loss
+trajectory itself. The earlier finding (reward variance's action-dependent share tripling,
+13.3% -> 32.4%) is still real and still worth checking against `conservative_weight`, but the
+"weak ~1% Q-sensitivity" measurement that motivated recalibrating downward was read against a Q
+magnitude of ~356 without a fair same-scale comparison baseline -- an absolute swing of ~3.6 on
+top of a base of 356 is not obviously "too flat" without a proper sweep to compare against, which
+is why the sweep (not another guess) is the right next step, now correctly scoped as "verify
+calibration given a measured variance-mix shift", not "fix a divergence bug".
+
+**Sweep launched** 2026-09-11 07:47 (tmux `cw_sweep_corrected`, log `/tmp/cw_sweep_corrected.log`),
+`conservative_weight in {0.02, 0.05, 0.1, 0.2}`, 15k steps each on the corrected-reward corpus,
+checking `Q(s,a)` sensitivity/monotonicity across 5 states per value (not just one, given the
+earlier single-state probe understated how flat or non-flat the actor's behavior really is).
+Estimated completion ~10:15-10:30 based on the prior sweep's per-config pace (~36 min/config).
