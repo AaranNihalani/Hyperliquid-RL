@@ -2322,3 +2322,33 @@ space was ever designed to support (passive quote placement only, no order-type 
 
 Recompiled: 19 pages, zero broken references, all new content confirmed present in the extracted
 PDF text (matching the same pymupdf verification method used throughout this project).
+
+## Structural fix result (completed 18:34): loss converges cleanly, exploit closed, but excessive turnover/drift remains
+
+Loss trajectory is the cleanest yet: critic_loss flat to within 0.5% across steps 80k-100k
+(15,489 -> 15,481 -> 15,405), better than any prior run. Criterion #1 of the `[I]` gate passes
+outright.
+
+Backtest still fails the gate: BTC 365,656 fills / -3,656.56 final inventory, ETH 117,371 /
+-11,737.10, SOL 38,868 / -77,736.00 -- all far beyond the median-anchored target (BTC <=~2, ETH
+<=~50, SOL <=~700), with large real losses on every coin. Improved across the board versus the
+`abs()` run's worst-yet numbers (fewer fills, smaller inventory magnitude on all three coins), and
+now consistently negative (short) on all three rather than mixed signs -- a different failure
+signature than before.
+
+**Interpretation**: the action-space fix did what it was designed to do -- structurally, no
+predicted action can represent an inverted quote anymore, so that specific exploit class is
+closed. But fill counts remain enormous and inventory still drifts hard in one direction,
+independent of the crossing exploit. This points back to `inventory_penalty`, deliberately left
+at its original weak baseline (1e-4) in this run specifically to isolate the action-space fix's
+effect -- already measured to contribute only ~8% of reward magnitude even at extreme inventory.
+With the bigger, structural exploit now closed, this weak penalty is the leading remaining
+candidate for the dominant problem. Critically, the earlier threshold-gated inventory-penalty
+sweep (all 3 configs failed) was run against the OLD, still-exploitable action space, where a
+stronger inventory penalty had to compete against a crossing incentive that no longer exists --
+it may behave completely differently against the corrected action space and needs re-testing
+before being written off.
+
+**Next step**: re-run the inventory-penalty sweep (same cheap reward-rescaling method, no corpus
+rebuild) against the corrected, reparameterized action space specifically, rather than assuming
+the prior sweep's negative result still holds now that the competing exploit is gone.
