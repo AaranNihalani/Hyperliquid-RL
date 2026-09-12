@@ -2411,5 +2411,8 @@ Verified before the rebuild (`--profile-one-hour`, 2025-12-11 BTC): `half_spread
 1.1074 (the floor), 0% of ticks below it, 11.24% of ticks clamped up to it -- binds on a real,
 meaningful fraction of the data without being so aggressive it swamps normal variation.
 
-**Launched** the full pipeline (corpus rebuild + 100k-step retrain) immediately given explicit
-time pressure -- see the launch record below.
+**Launched** 2026-09-12 22:06 (tmux `full_pipeline_v5`, log `/tmp/full_pipeline_v5_20260912.log`),
+immediately given explicit time pressure. Same hyperparameters as every `[I]` run this session
+(`conservative_weight=0.1`, fixed inventory scaler, corrected dampening/OCR reward, reparameterized
+action space, `inventory_penalty` at its original baseline 1e-4). Estimated: Stage 1 (corpus
+rebuild) done ~00:06 (2026-09-13), Stage 2 (retrain) done ~04:06 (2026-09-13) -- an overnight run.
