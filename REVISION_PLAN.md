@@ -2171,3 +2171,61 @@ shorter intermediate check first.
 **Launched** 2026-09-11 22:58 (tmux `full_pipeline_v3`, log `/tmp/full_pipeline_v3_20260911.log`).
 Estimated: Stage 1 (corpus rebuild) done ~00:58 (2026-09-12), Stage 2 (retrain) done ~04:58
 (2026-09-12), based on the consistent pace measured all session. This will be an overnight run.
+
+## Fourth retrain's results (completed 05:00, 2026-09-12): abs()-based spread_cost fix made the exploit WORSE
+
+Loss converged cleanly again (flat within ~1% across steps 70k-100k: 15,984 -> 16,037 -> 16,035 ->
+15,932). Backtest was dramatically worse than every previous attempt: BTC 429,403 fills / 4,294.03
+final inventory, ETH 271,288 fills / 27,128.80, SOL 132,079 fills / 264,158.00 -- 4-6x worse than
+the floor-at-0 attempt across every metric.
+
+**Root cause of why `abs()` backfired, confirmed by inspecting actual predicted actions**: `abs()`
+penalizes the NET spread (`ask_offset + bid_offset`, since backtest quotes are `mid -/+ offset`),
+which is structurally blind to ONE-SIDED aggression as long as the other side compensates by being
+proportionally wider. Confirmed directly on the trained checkpoint: predicted `bid_offset` was
+negative (crossed) on half of a 10-state probe while `ask_offset` was generously wide (30-41bps)
+at the same time, keeping the NET spread moderate-looking (25-49bps) even though the bid itself
+guaranteed frequent fills. Checked whether this specific pattern is reward-mislabeled the way the
+original bug was (it is NOT -- "one-sided aggression, wide other side" averaged reward -0.812,
+actually *worse* than normal quoting's -0.524) -- ruling out a simple static per-tick mislabeling
+and pointing instead to a bootstrapped/trajectory-level effect: CQL values a state by its whole
+subsequent trajectory, not just the immediate tick, so a state where inventory has already built
+up can make continued aggressive trading look attractive even if any single tick's immediate
+reward is unremarkable.
+
+**This redirected the investigation to `inventory_penalty`**, which was flagged as suspiciously
+weak several turns earlier and never actually tested. Quantified directly: `inventory_cost`
+contributes only ~8% of reward magnitude even at the most extreme real inventory levels in the
+data, and correlates ~0 (-0.037) with reward overall -- functionally not discouraging large
+positions at all.
+
+**First inventory_penalty sweep (always-on quadratic, scaled up) -- inconclusive, killed early**:
+tested `{5x, 10x, 20x}` the current weight (`5e-4`, `1e-3`, `2e-3`) via a cheap reward-rescaling
+trick (`inventory_cost` is linear in `inventory_penalty`, so the already-baked value can be
+rescaled without a corpus rebuild). Both 5x and 10x came back completely dead: **zero fills, on
+every coin, for the entire day** -- the opposite failure mode, a policy that stopped trading
+altogether rather than one that traded recklessly. 20x was killed before finishing (already
+inferable from the monotonic trend) to avoid wasting the ~25 more minutes it would have cost to
+confirm the same result.
+
+**Pivoted to a threshold-gated penalty instead of continuing to scale the always-on quadratic**:
+Aaran asked directly why this project doesn't use AMM-ORL's own inventory penalty shape
+(`IP_t = -Inv_t^2 if Inv_t > ip_thres else 0`, zero below threshold). This is real, already-
+documented project history (see the 2026-09-02/03 entries above) -- AMM-ORL's own penalty IS
+threshold-gated, and this project deliberately replaced it with an always-on quadratic specifically
+because AMM-ORL's data can't reach extreme values by construction while this project's real data
+can, and a threshold-gated penalty is unbounded ABOVE the threshold, which caused a real divergence
+under the mean-based Q-function in use at the time. But QR (the quantile-regression critic, added
+during that same investigation specifically to bound the gradient regardless of target magnitude)
+was never re-tested against a threshold-gated shape once it was in place -- the property that made
+"unbounded above threshold" dangerous back then is exactly what QR was adopted to fix. Also matches
+the always-on quadratic's newly-observed failure mode plausibly: a smooth penalty costs something
+on every normal, healthy inventory swing too, not just extreme accumulation, which likely explains
+why 5x/10x killed ALL trading rather than just the runaway case.
+
+**Second sweep launched** 2026-09-12 09:13 (tmux `invthres_sweep`, log `/tmp/invthres_sweep.log`),
+testing threshold-gated `(ip_thres, above_threshold_penalty)` pairs: `(3.0, 1e-3)`, `(5.0, 1e-3)`,
+`(3.0, 1e-2)` (threshold in units of normalized `|inventory|/inv_scale`, matching this codebase's
+existing `ROBUST_K=3.0` convention for "how many typical-scales away counts as unusual"). Same
+cheap reward-rescaling method, no corpus rebuild. Estimated completion ~11:15-11:20 (3 candidates,
+~40 min each: 15k-step train + 3-coin backtest).
