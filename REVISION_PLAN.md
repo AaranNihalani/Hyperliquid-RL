@@ -2290,6 +2290,9 @@ literally-inverted quote), but the `inventory_penalty` calibration question may 
 top of this. Testing this change ALONE first (inventory_penalty at its current baseline, 1e-4) to
 isolate whether it fixes most of the problem by itself, before layering further tuning on top.
 
-**Launched**: full pipeline (corpus rebuild + 100k-step retrain) via `run_full_pipeline.sh`, at
-Aaran's explicit direction given time pressure -- see the launch record immediately below for the
-exact command and timestamp.
+**Launched** 2026-09-12 12:46 (tmux `full_pipeline_v4`, log `/tmp/full_pipeline_v4_20260912.log`),
+at Aaran's explicit direction given time pressure. Same hyperparameters as every `[I]` run this
+session (`conservative_weight=0.1`, fixed inventory scaler, corrected dampening/OCR reward,
+`inventory_penalty` at its original baseline 1e-4 -- testing the action-space fix alone first,
+per the plan above). Estimated: Stage 1 (corpus rebuild) done ~14:46, Stage 2 (retrain) done
+~18:46, based on the pace measured all session.
