@@ -181,27 +181,25 @@ def run_policy_backtest(policy, date: str, coin: str, mode: str, encoder=None,
 
         for j in range(i, end):
             action = actions[j - i]
-            # Policy output is in basis points of mid (2026-09-08 fix, see
-            # episode_construction_full.py), not raw dollars -- convert using the CURRENT mid at
-            # this point in the backtest, since the same bps value corresponds to a different
-            # dollar amount as price moves through the day.
-            #
-            # 2026-09-11 fix: a NEGATIVE offset is not invalid -- it's a real, common label in the
-            # training data (~12% of bid/ask offsets in the real corpus are negative, a resting
-            # quote briefly lagging a fast-moving mid, median magnitude only ~4bps), and CQL/Cal-QL
-            # was trained on it as-is. Clamping it to 0.0 doesn't reject it -- it SUBSTITUTES a
-            # *more* extreme action (a permanent zero-width quote sitting exactly at mid, which
-            # fills on nearly every tick) than the one actually predicted, which is inconsistent
-            # with what the training reward attached to that same action value. Only a genuine NaN
-            # (the real failure case this clamp was originally guarding against, see
-            # _load_market_features's docstring) is replaced with 0.0; a real negative prediction
-            # is passed through unchanged so the simulated quote matches what the policy actually
-            # asked for.
-            bid_raw, ask_raw = float(action[0]), float(action[1])
-            bid_offset_bps = 0.0 if np.isnan(bid_raw) else bid_raw
-            ask_offset_bps = 0.0 if np.isnan(ask_raw) else ask_raw
-            bid_offset, ask_offset = bid_offset_bps / 10000 * mid, ask_offset_bps / 10000 * mid
-            bid, ask = mid - bid_offset, mid + ask_offset
+            # Policy output is (reservation_offset, half_spread), both in basis points of mid
+            # (2026-09-12 fix, see episode_construction_full.py) -- replaced the old independent
+            # (bid_offset, ask_offset) parameterization after five reward-shaping attempts failed
+            # to stop a degenerate near-permanent-crossing exploit that formula could represent.
+            # bid = reservation - half_spread <= reservation + half_spread = ask is now an
+            # algebraic identity given half_spread >= 0, which the trained actor enforces structurally
+            # via its action scaler's minimum (fit to 0 on clean, non-negative training labels) --
+            # not via a runtime clip reinterpreting an otherwise-meaningful negative value, unlike
+            # the old (bid_offset, ask_offset) space where ~12% of real labels were genuinely
+            # negative and had to be handled carefully (see git history). half_spread is only
+            # floored here as a defensive guard against floating-point noise at the scaler's exact
+            # boundary, not because a negative value has any valid alternate meaning to preserve.
+            # Only a genuine NaN (see _load_market_features's docstring) is replaced with 0.0.
+            resv_raw, hs_raw = float(action[0]), float(action[1])
+            reservation_offset_bps = 0.0 if np.isnan(resv_raw) else resv_raw
+            half_spread_bps = 0.0 if np.isnan(hs_raw) else max(0.0, hs_raw)
+            reservation_offset, half_spread = (reservation_offset_bps / 10000 * mid,
+                                                half_spread_bps / 10000 * mid)
+            bid, ask = mid + reservation_offset - half_spread, mid + reservation_offset + half_spread
             px = prices[j]
 
             if px <= bid:

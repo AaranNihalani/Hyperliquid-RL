@@ -297,9 +297,32 @@ def process_day_coin(date, coin, tick_ms=None, hour_range=None):
         # Report 02. Basis points rather than a raw fraction (~0.0007) keeps this column's numeric
         # scale comparable to the other observation features, avoiding the kind of near-zero-
         # magnitude column that caused the degenerate-IQR scaler bug fixed 2026-09-07.
-        ep['bid_offset'] = (ep['mid'] - own_bid) / ep['mid'] * 10000
-        ep['ask_offset'] = (own_ask - ep['mid']) / ep['mid'] * 10000
-        ep['quoted_spread'] = own_ask - own_bid
+        # 2026-09-12: replaced independent (bid_offset, ask_offset) with a reservation-price +
+        # half-spread parameterization (Avellaneda-Stoikov / AMM-ORL convention), after five
+        # consecutive reward-shaping attempts (spread_cost floor, abs(), inventory_penalty scaled
+        # up x5/x10, threshold-gated x3 -- see REVISION_PLAN.md) all failed to stop a degenerate
+        # near-permanent-crossing exploit. Root cause was structural, not a matter of reward
+        # weighting: two independently-learned offsets can represent an economically invalid,
+        # inverted quote (own_ask < own_bid) that no aggregate "net spread" cost term can reliably
+        # detect or price correctly (confirmed: a policy can be deeply aggressive on ONE side while
+        # padding the OTHER side wide enough that the net spread looks unremarkable). Reparameterizing
+        # as (reservation_offset, half_spread >= 0) makes bid = reservation - half_spread <=
+        # reservation + half_spread = ask an ALGEBRAIC IDENTITY, not something any reward term has
+        # to discourage -- the entire inverted-quote exploit class becomes unrepresentable rather
+        # than merely costly. half_spread's non-negativity is enforced at the CQL actor's own
+        # tanh-then-rescale action scaler (cql_trainer.py's _robust_bounds fits its minimum to 0
+        # given clean, non-negative training labels here), not by a runtime clip.
+        own_reservation = (own_bid + own_ask) / 2
+        ep['reservation_offset'] = (own_reservation - ep['mid']) / ep['mid'] * 10000
+        ep['half_spread'] = (own_ask - own_bid) / 2 / ep['mid'] * 10000
+        # A real historical own-quote can still be inverted (own_ask < own_bid, confirmed on 8.7%
+        # of ticks in a real day -- own_bid/own_ask are independently ffilled from the candidate's
+        # last quote update per side, so a fast mid move can leave one side stale before the other
+        # catches up). There is no valid (reservation, half_spread>=0) decision that represents
+        # this, so -- matching the existing convention for one-sided-quoting ticks just below (no
+        # valid action to learn from) -- these ticks get NaN'd here and dropped downstream in
+        # rl_dataset.py's dropna, rather than clipped or given a workaround cost term.
+        ep.loc[own_ask < own_bid, ['reservation_offset', 'half_spread']] = np.nan
         ep['trading_pnl'] = fills['trading_pnl'].values
         ep['holding_pnl'] = (ep.groupby(hour_block)['inventory'].shift(1).fillna(0)
                               * ep['mid'].diff().fillna(0))
@@ -332,38 +355,16 @@ def process_day_coin(date, coin, tick_ms=None, hour_range=None):
         # economic units; only this artificial regularization term is rescaled.
         inv_scale = max(INVENTORY_SCALE[coin], INVENTORY_SCALE_FLOOR)
         ep['inventory_cost'] = -ENV['inventory_penalty'] * (ep['inventory'] / inv_scale) ** 2
-        # quoted_spread = own_ask - own_bid can go NEGATIVE (2026-09-11 fix, confirmed on 8.7% of
-        # all ticks in a real day): own_bid/own_ask are independently ffilled from the candidate's
-        # last quote update on each side, so a fast mid move can leave their stale ask below their
-        # stale bid (an inverted/crossed own-quote) before the next update catches up. Un-clipped,
-        # -spread_penalty*quoted_spread flips sign on these ticks and pays a REWARD for an inverted
-        # quote (confirmed directly: mean spread_cost was +0.058 when quoted_spread<0, vs a real
-        # cost of -0.868 otherwise) -- this is exactly what a trained policy learned to chase,
-        # producing a degenerate near-permanent-crossing strategy that (once a separate backtest
-        # clamp bug was also fixed) produced real, large losses at full-day scale from the
-        # resulting transaction-cost volume.
-        #
-        # First fix attempt (2026-09-11, superseded): floored quoted_spread at 0 before the
-        # penalty. This removed the outright bonus (confirmed: mean reward for a both-sides-crossed
-        # tick went from +0.017 to -0.012) but did NOT fix the underlying incentive -- flooring
-        # makes spread_cost exactly 0.0 on every inverted tick (confirmed directly: mean
-        # spread_cost was exactly 0.000000 when quoted_spread<0, vs -0.878 otherwise), which makes
-        # an inverted/crossed quote the CHEAPEST possible outcome under this term, cheaper than any
-        # real, valid positive-width quote. Retrained on this "fix": critic_loss converged cleanly
-        # (flat to within 0.4% across steps 70k-100k) but the backtest still showed the same
-        # exploit, just damped (BTC fill count fell from 334,870 to 100,659, but final inventory
-        # was still 984 vs. a real, median-anchored target of ~2) -- the floor reduced the size of
-        # the incentive without removing it.
-        #
-        # Second fix (this one): penalize the ABSOLUTE value of quoted_spread instead of flooring
-        # it. Economically, an inverted quote is not "the tightest, safest possible quote" (what
-        # flooring-at-0 implicitly treated it as) -- it is a marketable order guaranteeing
-        # immediate, adverse-selection-prone execution, which is worse than a wide passive quote,
-        # not better. Penalizing |quoted_spread| makes a spread of -50 cost the same as +50,
-        # removing the "free" floor this term offered to crossing while keeping the formula's
-        # original intent (penalize deviation from a sensible, moderate resting spread) intact and
-        # symmetric.
-        ep['spread_cost'] = -ENV['spread_penalty'] * ep['quoted_spread'].abs().fillna(0)
+        # spread_cost now penalizes the full quoted width (2*half_spread), already in bps of mid
+        # -- consistent units with the action space itself (2026-09-12 fix in passing: the OLD
+        # formula used raw-dollar quoted_spread here while actions were already in bps, silently
+        # applying spread_penalty at wildly different effective scales per coin, ~700x apart, the
+        # same class of scale-inconsistency the 2026-09-08 bps-action fix addressed elsewhere but
+        # missed here). half_spread is NaN (and dropped downstream) on the invalid, inverted-quote
+        # ticks handled above, and non-negative by construction on every valid tick -- no floor or
+        # abs() needed: the five prior attempts at patching this term (see REVISION_PLAN.md) are
+        # entirely superseded by the action-space fix above, not stacked on top of it.
+        ep['spread_cost'] = -ENV['spread_penalty'] * (2 * ep['half_spread']).fillna(0)
         ep['txn_cost'] = -(ENV['transaction_cost_bps'] / 1e4) * fills['traded_notional'].values
         ep['reward'] = (ep['trading_pnl'] + ep['holding_pnl'] + ep['open_close_reward']
                          + ep['inventory_cost'] + ep['spread_cost'] + ep['txn_cost'])

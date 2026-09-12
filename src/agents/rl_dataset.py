@@ -76,16 +76,19 @@ def build_mdp_dataset(fold_id: int, split: str, mode: str, max_files: int = 40, 
 
         for eid in keep_ids:
             ep = df[df['episode_id'] == eid].sort_values('tick_time').reset_index(drop=True)
-            # bid_offset/ask_offset are NaN whenever the real candidate wasn't quoting that side
-            # at a tick (Report 00 found only ~76% average two-sided coverage) -- there is no
-            # valid "action" to learn from on those ticks, so they're dropped rather than treated
-            # as (state, NaN-action, reward) transitions. Only genuine two-sided-quoting ticks
-            # count as decision points; the last surviving tick of each episode still gets
-            # terminal=True below. recent_vol (and the vol_regime tercile derived from it) also
-            # has real NaN gaps on some hours -- found in 2025-12-09_BTC_h06 (~1.5% of that hour's
-            # ticks) -- a narrow market-data gap (same family as Report 01's documented capture
-            # gaps), not an error introduced here; dropped for the same reason.
-            ep = ep.dropna(subset=['bid_offset', 'ask_offset', 'recent_vol']).reset_index(drop=True)
+            # reservation_offset/half_spread are NaN whenever the real candidate wasn't quoting
+            # both sides at a tick (Report 00 found only ~76% average two-sided coverage) OR their
+            # own quote was genuinely inverted (own_ask < own_bid, an async-staleness artifact,
+            # 2026-09-12 fix -- see episode_construction_full.py) -- there is no valid
+            # (reservation, half_spread>=0) action to learn from on either kind of tick, so both
+            # are dropped rather than treated as (state, NaN-action, reward) transitions. Only
+            # genuine, valid two-sided-quoting ticks count as decision points; the last surviving
+            # tick of each episode still gets terminal=True below. recent_vol (and the vol_regime
+            # tercile derived from it) also has real NaN gaps on some hours -- found in
+            # 2025-12-09_BTC_h06 (~1.5% of that hour's ticks) -- a narrow market-data gap (same
+            # family as Report 01's documented capture gaps), not an error introduced here;
+            # dropped for the same reason.
+            ep = ep.dropna(subset=['reservation_offset', 'half_spread', 'recent_vol']).reset_index(drop=True)
             if len(ep) == 0:
                 continue
 
@@ -99,7 +102,7 @@ def build_mdp_dataset(fold_id: int, split: str, mode: str, max_files: int = 40, 
                 obs = build_primary_observations(ep, encoder, size_mean, size_std,
                                                   date=row['date'], coin=coin, device=device)
 
-            actions = ep[['bid_offset', 'ask_offset']].to_numpy(dtype=np.float32)
+            actions = ep[['reservation_offset', 'half_spread']].to_numpy(dtype=np.float32)
             rewards = ep['reward'].to_numpy(dtype=np.float32)
             terminals = np.zeros(len(ep), dtype=np.float32)
             terminals[-1] = 1.0

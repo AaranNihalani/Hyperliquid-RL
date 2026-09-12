@@ -2229,3 +2229,67 @@ testing threshold-gated `(ip_thres, above_threshold_penalty)` pairs: `(3.0, 1e-3
 existing `ROBUST_K=3.0` convention for "how many typical-scales away counts as unusual"). Same
 cheap reward-rescaling method, no corpus rebuild. Estimated completion ~11:15-11:20 (3 candidates,
 ~40 min each: 15k-step train + 3-coin backtest).
+
+**Threshold-gated sweep result (completed ~11:15)**: all 3 configurations tested (`(3.0, 1e-3)`,
+`(5.0, 1e-3)`, `(3.0, 1e-2)`) still failed the gate badly -- final inventory 380x-27,000x the
+median-anchored target across all three, large real losses in every case. Configs 2 and 3
+produced byte-identical backtest results (same fill counts, same |inventory|) despite different
+trained weights and different loss trajectories -- confirmed reproducible in a fresh process (not
+a same-process caching artifact), still unexplained, but doesn't change the headline conclusion
+since config 1 (genuinely different) failed just as badly. Neither the always-on quadratic (any
+strength) nor the threshold-gated shape (3 configs) fixes this -- five consecutive reward-shaping
+attempts in total have now failed.
+
+## Structural fix: reservation-price + half-spread action space (2026-09-12)
+
+Five consecutive reward-shaping attempts (spread_cost floor, abs(), inventory_penalty scaled
+x5/x10, threshold-gated x3) all failed to stop a degenerate near-permanent-crossing exploit.
+Root cause, finally identified as structural rather than a matter of reward weighting: the
+action space itself (independently-learned `bid_offset`, `ask_offset`) can represent an
+economically invalid, inverted quote (`ask < bid`), and no aggregate "net spread" cost term can
+reliably detect or price this correctly -- confirmed directly that a policy can be deeply
+aggressive on ONE side while padding the OTHER side wide enough that the net spread looks
+unremarkable to any such term.
+
+**Fix**: replaced `(bid_offset, ask_offset)` with `(reservation_offset, half_spread >= 0)`
+(Avellaneda-Stoikov / AMM-ORL convention). `bid = reservation - half_spread <= reservation +
+half_spread = ask` is now an algebraic identity, not something any reward term has to
+discourage -- the entire inverted-quote exploit class becomes unrepresentable rather than merely
+costly. `half_spread`'s non-negativity is enforced structurally by the CQL actor's own
+tanh-then-rescale action scaler (`cql_trainer.py`'s `_robust_bounds` fits the minimum to 0 given
+clean, non-negative training labels), not by a runtime clip -- no new special-casing needed.
+
+**Files changed**:
+- `episode_construction_full.py`: computes `reservation_offset`/`half_spread` from real
+  `own_bid`/`own_ask`; genuinely inverted real quotes (`own_ask < own_bid`, 8.7% of ticks, the
+  async-staleness artifact already characterized) are NaN'd and dropped as invalid decision
+  points, matching the existing convention for one-sided-quoting ticks, rather than clipped or
+  reward-patched. `spread_cost` simplified to `-spread_penalty * (2*half_spread)` -- no floor/abs
+  needed since half_spread is non-negative by construction on every valid tick. In passing, fixed
+  a related scale-inconsistency bug: the old formula penalized raw-DOLLAR `quoted_spread` while
+  actions were already in bps, applying `spread_penalty` at ~700x different effective scales per
+  coin -- the same class of bug the 2026-09-08 bps-action fix addressed elsewhere but missed here.
+- `rl_dataset.py`: action columns updated to the new pair; the existing `dropna` convention
+  naturally extends to drop the new invalid-quote NaNs too.
+- `backtest_policy.py`: action-to-price conversion updated to `bid = mid + reservation_offset -
+  half_spread`, `ask = mid + reservation_offset + half_spread`. The old `max(0.0, action)`
+  clamp -- and the whole "what does a negative prediction mean" question from the 2026-09-11 fix
+  -- is now moot; `half_spread` is only defensively floored against floating-point noise at the
+  scaler boundary, not reinterpreting an otherwise-meaningful negative value.
+- `cql_trainer.py`, `state_builder.py`: no changes needed (neither hardcodes action column names
+  or touches the action space directly).
+
+**Verification before committing to the rebuild**: syntax-checked all three edited files; ran
+`episode_construction_full.py --profile-one-hour` on a real hour (2025-12-11 BTC h12) to confirm
+the new columns compute correctly and `half_spread` is non-negative on every valid tick before
+launching the full ~6hr corpus rebuild + retrain.
+
+**What this does NOT necessarily fix on its own**: a policy could still skew `reservation_offset`
+aggressively and accumulate inventory over a trajectory -- economically sane behavior (unlike a
+literally-inverted quote), but the `inventory_penalty` calibration question may still matter on
+top of this. Testing this change ALONE first (inventory_penalty at its current baseline, 1e-4) to
+isolate whether it fixes most of the problem by itself, before layering further tuning on top.
+
+**Launched**: full pipeline (corpus rebuild + 100k-step retrain) via `run_full_pipeline.sh`, at
+Aaran's explicit direction given time pressure -- see the launch record immediately below for the
+exact command and timestamp.
