@@ -2386,3 +2386,30 @@ risk, not just a monotonically-decreasing reward for tightness) rather than the 
 formula. Not yet implemented -- needs to be scoped and presented before another retrain, given the
 retrain budget already spent chasing three different hypotheses (spread-cost sign, inventory
 penalty shape/strength, and now this) without a passing result yet.
+
+## Fix implemented: half_spread floor at each coin's real 10th-percentile spread (2026-09-12)
+
+`spread_cost = -spread_penalty*2*half_spread` is monotonically cheapest at `half_spread=0`, with
+nothing in the reward pricing the adverse-selection risk of quoting too tight (the textbook reason
+a real spread exists at all -- Glosten-Milgrom/Kyle-style adverse selection). That downside does
+eventually show up in `holding_pnl` once a bad fill's price keeps moving, but diffusely and with a
+lag, against a dense, immediate, zero-risk reward for tightness -- the same asymmetry that let two
+different inventory-penalty configs converge to a near-zero half_spread regardless of penalty
+strength (byte-identical fill counts, differing only in drift direction, confirmed above).
+
+**Fix**: `half_spread` floored per coin at the real 10th percentile of historical half_spread on
+the corrected-action-space corpus (measured 2026-09-12, 2025-12-11, all valid two-sided ticks):
+BTC 1.1074bps, ETH 0.7708bps, SOL 1.8657bps -- "never quote tighter than the tightest 10% of real
+historical market makers ever did," grounded in real data rather than an invented number. Applied
+the same way `half_spread`'s own non-negativity is enforced -- clipping the training LABEL so the
+CQL actor's action-scaler minimum picks up the floor structurally, not a runtime clip at inference
+-- consistent with the one fix that has actually worked all session (the crossing-exploit fix),
+and deliberately not another reward-shaping term, given reward shaping alone has not closed a
+single one of this reward's degenerate-quote failure modes.
+
+Verified before the rebuild (`--profile-one-hour`, 2025-12-11 BTC): `half_spread` min is exactly
+1.1074 (the floor), 0% of ticks below it, 11.24% of ticks clamped up to it -- binds on a real,
+meaningful fraction of the data without being so aggressive it swamps normal variation.
+
+**Launched** the full pipeline (corpus rebuild + 100k-step retrain) immediately given explicit
+time pressure -- see the launch record below.

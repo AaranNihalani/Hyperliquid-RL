@@ -85,6 +85,26 @@ INVENTORY_SCALE = {  # per-coin IQR of |inventory| across fold 5's real candidat
 }
 INVENTORY_SCALE_FLOOR = 1e-6  # underflow guard: if ever computed as ~0 for a coin, don't divide by it
 
+MIN_HALF_SPREAD = {  # per-coin 10th percentile of real half_spread (bps of mid), measured
+    # 2026-09-12 from the corrected-action-space corpus (2025-12-11, all valid two-sided ticks) --
+    # "never quote tighter than the tightest 10% of real historical market makers ever did".
+    # Root cause this addresses: spread_cost = -spread_penalty*2*half_spread is monotonically
+    # CHEAPEST at half_spread=0, with nothing in the reward pricing the adverse-selection risk of
+    # quoting too tight (a textbook market-making result -- Glosten-Milgrom/Kyle-style adverse
+    # selection is why a real spread exists at all). That downside does eventually show up in
+    # holding_pnl once a bad fill's price keeps moving, but diffusely and with a lag, against a
+    # dense, immediate, zero-risk reward for tightness -- exactly the asymmetry that let five
+    # different inventory-penalty/reward-shaping attempts all converge to a near-zero half_spread
+    # regardless of how the rest of the reward was tuned (confirmed: two different inventory-
+    # penalty configs produced byte-identical fill counts, differing only in drift direction, once
+    # the crossing exploit itself was closed -- see REVISION_PLAN.md 2026-09-12). Floored the same
+    # way half_spread's own non-negativity is enforced -- structurally, via the training labels
+    # feeding the CQL actor's action-scaler minimum -- rather than another reward-shaping term,
+    # given the established track record that reward shaping alone has not closed a single one of
+    # this reward's degenerate-quote failure modes this session.
+    'BTC': 1.1074, 'ETH': 0.7708, 'SOL': 1.8657,
+}
+
 # trading_pnl and holding_pnl are genuine realized/mark-to-market dollar PnL (unlike
 # inventory_cost, a pure artificial regularizer) -- they must stay in real dollars to remain
 # interpretable and mutually consistent with each other in the reward sum, so they are
@@ -315,6 +335,13 @@ def process_day_coin(date, coin, tick_ms=None, hour_range=None):
         own_reservation = (own_bid + own_ask) / 2
         ep['reservation_offset'] = (own_reservation - ep['mid']) / ep['mid'] * 10000
         ep['half_spread'] = (own_ask - own_bid) / 2 / ep['mid'] * 10000
+        # Floored at MIN_HALF_SPREAD (2026-09-12 fix, see the constant's own comment above): the
+        # structural fix that closed the crossing exploit (half_spread>=0) did not address a
+        # separate, still-exploitable incentive to quote arbitrarily tight, which the reward has no
+        # mechanism to price against. Clipping the LABEL here (not a runtime clip at inference)
+        # means the CQL actor's action scaler fits its minimum to this floor directly, the same
+        # structural-enforcement mechanism already used for half_spread's own non-negativity.
+        ep['half_spread'] = ep['half_spread'].clip(lower=MIN_HALF_SPREAD[coin])
         # A real historical own-quote can still be inverted (own_ask < own_bid, confirmed on 8.7%
         # of ticks in a real day -- own_bid/own_ask are independently ffilled from the candidate's
         # last quote update per side, so a fast mid move can leave one side stale before the other
