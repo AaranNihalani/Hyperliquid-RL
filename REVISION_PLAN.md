@@ -2352,3 +2352,37 @@ before being written off.
 **Next step**: re-run the inventory-penalty sweep (same cheap reward-rescaling method, no corpus
 rebuild) against the corrected, reparameterized action space specifically, rather than assuming
 the prior sweep's negative result still holds now that the competing exploit is gone.
+
+## Inventory-penalty sweep re-run against the corrected action space: same failure pattern reproduces
+
+Same 3 threshold-gated configs as the pre-action-space-fix sweep, now against the reparameterized
+`(reservation_offset, half_spread>=0)` action space. Result: the same dead-policy/exploited-policy
+split reproduces almost exactly. `(3.0, 1e-3)`: zero fills, zero equity, on every coin -- dead.
+`(5.0, 1e-3)` and `(3.0, 1e-2)`: fills and inventory magnitude are **byte-identical** between the
+two configs (76,201/44,772/27,321 fills; 762/4,477/54,642 inventory magnitude on BTC/ETH/SOL),
+only the sign of inventory flipped -- the same identical-results anomaly seen in the pre-fix
+sweep, now confirmed reproducible across a structurally different action space, ruling out an
+action-space-specific artifact as the explanation.
+
+**Working explanation**: both non-dead configs are converging to a near-zero `half_spread`
+regardless of inventory-penalty strength, because `spread_cost = -spread_penalty * 2 *
+half_spread` is monotonically cheapest as `half_spread -> 0` -- an incentive `inventory_penalty`
+never touches, since it only prices the resulting position, not the spread choice that generates
+fills in the first place. Once the spread is negligibly tight, which real trades "cross" becomes
+close to a fixed property of the trade data itself (nearly every tick touches an arbitrarily tight
+band), so the fill count comes out nearly identical run to run; only the direction of drift
+(whichever sign of `reservation_offset` skew a given training run happens to settle on) differs.
+
+**Conclusion**: `inventory_penalty` tuning, at any strength or shape tested (always-on quadratic,
+threshold-gated, now against two different action spaces), does not address the actual driver.
+The real remaining problem lives in `spread_cost`'s structural preference for zero-width quoting,
+inherited from the original AMM-ORL-style formula and never actually the target of any fix so far
+-- every prior attempt targeted either the crossing exploit (action space) or the inventory
+outcome (inventory_penalty), never the tight-quoting incentive itself. Candidate fixes to
+investigate next: a floor on `half_spread` (preventing arbitrarily tight quotes structurally, the
+same kind of fix that worked for the crossing exploit), or restructuring `spread_cost` to reflect
+a genuine liquidity-provision trade-off (some real cost to being too tight, e.g. adverse-selection
+risk, not just a monotonically-decreasing reward for tightness) rather than the current one-sided
+formula. Not yet implemented -- needs to be scoped and presented before another retrain, given the
+retrain budget already spent chasing three different hypotheses (spread-cost sign, inventory
+penalty shape/strength, and now this) without a passing result yet.
