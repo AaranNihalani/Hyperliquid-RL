@@ -2296,3 +2296,29 @@ session (`conservative_weight=0.1`, fixed inventory scaler, corrected dampening/
 `inventory_penalty` at its original baseline 1e-4 -- testing the action-space fix alone first,
 per the plan above). Estimated: Stage 1 (corpus rebuild) done ~14:46, Stage 2 (retrain) done
 ~18:46, based on the pace measured all session.
+
+## Report 02 updated with the action-space disclosure (2026-09-12, does not wait for [I]'s result)
+
+Design/methodology decisions get written up as they are made, per this project's established
+practice (the CQL-deviation saga and the dampening/OCR disclosure were both documented in Report
+02 as they happened, not held until final results were in) -- distinct from results/performance
+claims, which correctly stay held until `[I]` passes. The action-space reparameterization is a
+methodology fact independent of tonight's outcome, so it goes in now.
+
+Added to `reports/tex/02_training-design.tex` Section~4 (State, Action, and Reward Design): a
+`Disclosure and correction` paragraph immediately after the original Action-space description,
+covering (1) the original independent-offset design's structural flaw and why five reward-shaping
+fixes could not close it, including the specific one-sided-aggression failure mode no aggregate
+spread-cost term could detect; (2) the defensibility argument -- a crossed quote was never a real,
+deliberate passive-market-making strategy, and the 8.7%-of-ticks real-data inversions are a
+reconstruction artifact (independently-ffilled bid/ask going briefly stale relative to each
+other), not evidence of genuine intent to cross; (3) the new $(\delta^r_t, \delta^s_t \geq 0)$
+parameterization and why non-negativity is structural, not a runtime clip; (4) the spread-cost
+formula simplification and the related raw-dollar/bps unit-consistency bug fixed in the same pass.
+Also added a new item to Section~\ref{sec:limitations}: the agent can no longer represent a
+deliberate aggressive/crossing unwind under any circumstance, disclosed as a genuine, real cost of
+the correction rather than glossed over, and scoped explicitly against what this project's action
+space was ever designed to support (passive quote placement only, no order-type choice).
+
+Recompiled: 19 pages, zero broken references, all new content confirmed present in the extracted
+PDF text (matching the same pymupdf verification method used throughout this project).
