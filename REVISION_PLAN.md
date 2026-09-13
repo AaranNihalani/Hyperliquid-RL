@@ -2579,3 +2579,24 @@ reward; or Option 3: accept and honestly disclose this as a genuine finding -- t
 learns dense, immediate reward components well but does not demonstrate clean inventory
 mean-reversion, which the real data itself only weakly and inconsistently exhibits even among
 high-quality candidates) is with Aaran.
+
+## Reframing: the actual goal is low inventory, not necessarily textbook AS-style price skewing
+
+Aaran's pushback, correctly: the sign-flip test (does reservation_offset skew direction with
+inventory) has been used as the diagnostic proxy for "good market making", but the real, disclosed
+goal is just low, controlled inventory -- `inventory_cost` and `open_close_reward` exist
+specifically to teach this directly, separate from whether genuine AS-style price-skewing is ever
+learned. These are not the same requirement, and `inventory_penalty` has never actually been given
+a fair test against the fully-fixed setup: every previous test of it was confounded by an exploit
+that has since been closed (the 5x/10x quadratic sweep predates the action-space fix, so a
+stronger penalty just pushed the policy to stop trading entirely rather than manage inventory,
+since crossing was still free; the threshold-gated re-run predates the half_spread floor, so the
+race-to-zero-spread exploit was still open). A genuinely untested configuration, not a re-guess.
+
+**Launched** 2026-09-13 16:39 (tmux `invpen_sweep_v2`, log `/tmp/invpen_sweep_v2.log`): always-on
+quadratic `inventory_penalty` at `{3x, 10x, 30x}` the baseline (`3e-4, 1e-3, 3e-3`), wider range
+than the previous 5x/10x since full-shutdown may no longer be the trivial escape it was when the
+action space still allowed free, costless crossing. Same cheap reward-rescaling method (no corpus
+rebuild), 15k-step proxy per candidate, checking the REAL backtest (final inventory, fill count)
+directly on all 3 coins, not a Q-sweep proxy -- the actual goal is directly measurable this way.
+Estimated completion ~18:40-18:45.
