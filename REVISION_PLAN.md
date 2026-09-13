@@ -2505,3 +2505,7 @@ Launched immediately given explicit direction -- see the launch record below. On
 re-check the actor's `mu`-head weight-row norms (previously 0.056 vs 2.263, a ~40x gap) and
 whether the critic's/actor's `reservation_offset` behaviour now flips sign with real inventory,
 not just whether the backtest number looks better.
+
+**Launched** 2026-09-13 10:12 (tmux `rl_dropout_fix`, log `/tmp/rl_dropout_fix_20260913.log`),
+training only -- no corpus rebuild needed (dropout is not baked into the reward/episode data).
+Same corpus as the half_spread-floor run (already correct). Estimated completion ~14:20-14:30.
