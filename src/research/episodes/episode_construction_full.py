@@ -105,6 +105,28 @@ MIN_HALF_SPREAD = {  # per-coin 10th percentile of real half_spread (bps of mid)
     'BTC': 1.1074, 'ETH': 0.7708, 'SOL': 1.8657,
 }
 
+# Per-coin (p0.1, p99.9) winsorization bounds for reservation_offset, and p99.9 upper bound for
+# half_spread (its lower bound is already MIN_HALF_SPREAD above), measured 2026-09-13 from fold
+# 5's train split (150-file sample, same manifest/seed as every other measurement in this file).
+# Root cause this addresses: an extreme minority of ticks (~0.001-0.01% of the 360M-row corpus,
+# concentrated almost entirely in SOL -- min reservation_offset -3106bps, max half_spread 4727bps,
+# vs BTC/ETH's own tails staying under ~700bps) stretch the CQL actor's MinMaxActionScaler fitted
+# range 3-15x wider than realistic quoting behaviour (typical p1-p99 is only a few hundred bps).
+# Confirmed directly as the cause of a trained policy whose reservation_offset output saturated to
+# exactly the scaler's fitted minimum (-2512.4bps) at one point in a real backtest day and stayed
+# pinned there for the rest of the day -- shifting the entire quote so far below real price that
+# every subsequent trade satisfied px >= ask unconditionally, a forced sell on every remaining
+# tick (76,201 fills = every trade after the collapse point). This produced the same byte-identical
+# backtest result across four genuinely different checkpoints (inventory_penalty at 3x/10x, the
+# half_spread median-floor test), since none of those levers touch the scaler-range outlier
+# problem -- see REVISION_PLAN.md, 2026-09-13. Winsorizing here (not a runtime clip) means the
+# actor's own action scaler fits its bounds to realistic behaviour directly, the same structural-
+# enforcement mechanism already used for half_spread's non-negativity and its floor.
+RESV_OFFSET_CAP = {  # (p0.1, p99.9) bps of mid
+    'BTC': (-519.618, 245.003), 'ETH': (-645.180, 522.029), 'SOL': (-986.432, 661.617),
+}
+HALF_SPREAD_CAP = {'BTC': 716.530, 'ETH': 682.384, 'SOL': 1685.177}  # p99.9 bps of mid, upper only
+
 # trading_pnl and holding_pnl are genuine realized/mark-to-market dollar PnL (unlike
 # inventory_cost, a pure artificial regularizer) -- they must stay in real dollars to remain
 # interpretable and mutually consistent with each other in the reward sum, so they are
@@ -342,6 +364,14 @@ def process_day_coin(date, coin, tick_ms=None, hour_range=None):
         # means the CQL actor's action scaler fits its minimum to this floor directly, the same
         # structural-enforcement mechanism already used for half_spread's own non-negativity.
         ep['half_spread'] = ep['half_spread'].clip(lower=MIN_HALF_SPREAD[coin])
+        # Winsorized at RESV_OFFSET_CAP/HALF_SPREAD_CAP (2026-09-13 fix, see the constants' own
+        # comment above) -- caps the rare extreme tail that was stretching the action scaler's
+        # fitted range 3-15x wider than realistic behaviour and causing a real backtest collapse.
+        # A no-op for the >99.8% of ticks inside the bound, same winsorization technique already
+        # used for trading_pnl/holding_pnl below.
+        resv_lo, resv_hi = RESV_OFFSET_CAP[coin]
+        ep['reservation_offset'] = ep['reservation_offset'].clip(lower=resv_lo, upper=resv_hi)
+        ep['half_spread'] = ep['half_spread'].clip(upper=HALF_SPREAD_CAP[coin])
         # A real historical own-quote can still be inverted (own_ask < own_bid, confirmed on 8.7%
         # of ticks in a real day -- own_bid/own_ask are independently ffilled from the candidate's
         # last quote update per side, so a fast mid move can leave one side stale before the other

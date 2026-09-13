@@ -2732,3 +2732,26 @@ cleanly.
    and Option 1 (data filtering) are worth a second look with a trustworthy backtest under them --
    the earlier negative results may have been contaminated by this same collapse event, not genuine
    negative evidence.
+
+## Fix implemented and launched (2026-09-13 21:2x)
+
+Measured per-coin (p0.1, p99.9) winsorization bounds from fold 5's train split (same 150-file
+sample used for every other measurement in this file): the pathological outliers turned out to be
+concentrated almost entirely in **SOL** (min reservation_offset -3106bps, max half_spread 4727bps
+in this sample) -- BTC/ETH's own tails stay under ~700bps, well short of the corrupted scaler
+bounds seen earlier ([-2512, 2217] / [5.4, 4723]). `RESV_OFFSET_CAP` (p0.1/p99.9 per coin) and
+`HALF_SPREAD_CAP` (p99.9 per coin, upper only -- the lower bound is already `MIN_HALF_SPREAD`)
+added to `episode_construction_full.py`, applied as a clip on the label immediately after
+`half_spread`'s existing floor clip, same winsorization technique already used for
+`trading_pnl`/`holding_pnl`. Verified via a `--profile-one-hour` sanity run (2025-12-15 SOL h18):
+output bounds exactly match the configured caps (`resv` in `[-986.432, 661.617]`, `half_spread`
+in `[1.8657, 1685.177]`), syntax/logic confirmed correct before committing to the full rebuild.
+
+**Launched** (tmux, `run_full_pipeline.sh`, unchanged -- stage 1 rebuilds the full 19-day x 3-coin
+corpus with the new winsorization baked in, stage 2 runs the full 100k-step retrain on fold 5
+secondary immediately after): this is the first FULLY faithful test of the fixed setup end to end
+(reparameterized action space + half_spread floor + actor-dropout fix + label winsorization all
+baked into one real corpus, not a cheap load-time proxy). Once complete, re-run the real backtest
+on all 3 coins and confirm the collapse pattern (a prediction pinned near the old outlier-driven
+scaler bounds, causing every-remaining-tick forced fills) is gone before revisiting
+`inventory_penalty`/floor conclusions or the sign-flip test.
