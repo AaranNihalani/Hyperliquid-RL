@@ -2509,3 +2509,43 @@ not just whether the backtest number looks better.
 **Launched** 2026-09-13 10:12 (tmux `rl_dropout_fix`, log `/tmp/rl_dropout_fix_20260913.log`),
 training only -- no corpus rebuild needed (dropout is not baked into the reward/episode data).
 Same corpus as the half_spread-floor run (already correct). Estimated completion ~14:20-14:30.
+
+## Dropout fix result (completed 13:54): real, partial mechanism recovery -- sign-flip test still fails
+
+Loss converges cleanly (flat within 0.13% over the last two checkpoints). Backtest is genuinely
+mixed: BTC 15,605 fills / -156.05 inventory (71% better than -534.70, still fails the <=~2
+target), ETH 374 fills / **-37.20** (now passes the <=~50 target, was -159.10), SOL 1,775 fills /
+**+2,014.00** (worse and sign-flipped, was -534.00 and passing).
+
+**Checked the mechanism directly rather than trust the backtest table alone.** Weight-row health
+partially recovered: `reservation_offset`'s `mu`-head row L2 norm grew from 0.056 to **0.245**
+(4.4x), though still ~13.7x smaller than `half_spread`'s healthy 3.343 (down from a ~40x gap).
+Predicted actions now show real state-to-state variation (-37.5 to -11.6 across 5 inventory
+levels) rather than being nearly frozen. Real, measurable progress from the dropout fix.
+
+**But the decisive test still fails**: swept across real inventory from -63.2 to +584.4, the
+critic wants `reservation_offset` MORE POSITIVE at every single level -- no sign flip, the same
+failure as before the fix. This means the critic still has not learned genuine
+Avellaneda-Stoikov-style mean-reversion; it has a somewhat more textured version of the same
+uniform bias, not a state-conditional one.
+
+**This reframes the backtest improvements**: ETH passing and BTC improving are not evidence of
+real market-making -- they are evidence that a slightly-improved-but-still-uniform skew happened
+to interact more favourably with those two coins' specific price paths on this test day. SOL's
+regression (passing -> failing, sign flip) is consistent with the same uniform-bias mechanism
+cutting the other way by chance on a different coin's path, not a sign anything got structurally
+worse. Declaring this a pass based on the backtest table alone, without the sign-flip check, would
+have been a real mistake -- exactly the kind of thing this project's validation discipline exists
+to catch.
+
+**Conclusion and next step**: the actor-side fix (dropout) has now been tried and shown genuine
+but incomplete mechanism recovery -- the bottleneck is not fully an actor-optimization problem
+anymore. This points back to the other candidate flagged earlier: training-DATA quality. Real
+historical labels show the correct mean-reverting sign only weakly and inconsistently (median
+correlation -0.076, only 30.7% of episodes with |corr|>0.3, measured earlier), and pooling across
+~150 files' worth of candidates (including lower-discipline ones qualifying for Report 00's top-1%
+cut but not necessarily practicing clean inventory management every hour) may be diluting an
+already-weak signal below what the critic can extract in 100k steps. Next test: restrict training
+to a stricter candidate subset (higher MM score) and re-run the sign-flip check specifically,
+before considering the weak signal an inherent, disclosable limitation rather than a fixable data
+composition issue. Not yet implemented -- needs scoping given the retrain budget already spent.
