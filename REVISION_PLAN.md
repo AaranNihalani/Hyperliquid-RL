@@ -2622,3 +2622,28 @@ Aaran's reframing (the goal is low inventory, not necessarily textbook AS skewin
 question to ask, but this specific lever (inventory_penalty) has now been tested fairly and does
 not deliver it. Decision on Option 2 (reward restructuring, not recommended) vs Option 3 (honest
 disclosure) remains open, now with stronger evidence behind it.
+
+## New hypothesis: excessive fill rate (half_spread floor too permissive), not inventory_penalty
+
+`inventory_penalty`'s byte-identical results across 3x/10x (confirmed the reward_scaler bounds
+DID shift between runs -- -2479 -> -2739 -> -3803 -- ruling out "the scaler silently erases the
+change") point to a different mechanism: once a policy quotes tight enough to fill on nearly every
+approaching trade, the discrete fill sequence saturates and becomes a fixed property of the real
+trade data, insensitive to further reward reweighting -- explaining why nothing changes until the
+penalty is strong enough to stop trading altogether. `inventory_penalty` only taxes the RESULT of
+excessive trading (accumulated inventory); it cannot fix the CAUSE (quoting too tight in the first
+place), which is governed by `half_spread`'s floor, not the inventory-cost term.
+
+The current floor (each coin's real 10th percentile: BTC 1.11bps, ETH 0.77bps, SOL 1.87bps) is
+plausibly still too permissive -- even the best run so far (53k/1.6k/279 fills) shows far more
+fill activity than typical real candidates. Raising the floor is a structural fix (the same *kind*
+of fix that has actually worked all session), not another reward-shaping guess.
+
+**Launched** 2026-09-13 19:08 (tmux `median_floor_check`, log `/tmp/median_floor_check.log`): a
+cheap proxy test, NOT a fully faithful rebuild -- re-clips the already-built `half_spread` column
+at each coin's real MEDIAN spread (BTC 5.43bps, ETH 6.43bps, SOL 7.04bps, ~4-5x wider than the
+current floor) only at training-data-load time, without recomputing `spread_cost`'s reward to
+match. Since backtest behaviour is mechanically governed by the action scaler's fitted minimum
+(itself derived from the re-clipped labels), this should still give a real directional signal on
+whether a higher floor reduces fill count, before committing to a real corpus rebuild + full
+retrain. 15k-step proxy, checking the real backtest on all 3 coins. Estimated completion ~19:50.
