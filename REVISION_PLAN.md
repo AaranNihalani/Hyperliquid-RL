@@ -2416,3 +2416,47 @@ immediately given explicit time pressure. Same hyperparameters as every `[I]` ru
 (`conservative_weight=0.1`, fixed inventory scaler, corrected dampening/OCR reward, reparameterized
 action space, `inventory_penalty` at its original baseline 1e-4). Estimated: Stage 1 (corpus
 rebuild) done ~00:06 (2026-09-13), Stage 2 (retrain) done ~04:06 (2026-09-13) -- an overnight run.
+
+## half_spread floor result (completed 03:56): major improvement, but this still is not market making
+
+Loss converges cleanest yet (flat to 0.03% over the last two checkpoints, 14,604 -> 14,608).
+Backtest improved dramatically versus every prior attempt: BTC 53,470 fills / -534.70 inventory
+(was 365,656 / -3,656.56), ETH 1,591 / -159.10 (was 117,371 / -11,737.10), SOL 279 / **-534.00**
+(was 38,868 / -77,736.00, now within the median-anchored target of <=~700). Equity losses also
+shrank 1-2 orders of magnitude on every coin. Real, substantial progress from the floor fix.
+
+**But Aaran's sharp challenge was correct: this still is not market making.** All three coins
+ended the day consistently SHORT (-534.70, -159.10, -534.00) -- the same sign on every
+independently-trained coin-agent, which is the signature of a directional bet, not balanced
+two-sided liquidity provision (a genuine market maker's inventory should be roughly symmetric and
+mean-reverting around zero, not biased the same direction across every market).
+
+**Root cause, checked directly rather than assumed**: the trained actor's predicted
+`reservation_offset` is negative on 100% of 300 sampled real states across 30 episodes (mean
+-28.6, std only 6.3) -- but the REAL historical training labels for the same quantity are genuinely
+balanced (mean -5.27, median 0.000, std 79.6, 49.9%/50.1% negative/positive split). The training
+data is not short-biased; the trained policy is. Confirmed by direct weight inspection: the actor's
+`mu` head weight row for `reservation_offset` has an L2 norm of 0.056, against `half_spread`'s
+2.263 -- a ~40x difference. The `reservation_offset` output is almost entirely determined by its
+bias term (0.031) rather than the hidden representation; `half_spread`'s output genuinely uses it.
+This is a new instance of the actor-collapse failure family already diagnosed earlier in the
+project (dying ReLU, asymmetric weight decay), but isolated to a single output head rather than
+the whole network, and it survives both of those earlier fixes (already in place: actor
+weight_decay=0, swish activation) -- a distinct mechanism, not a recurrence of either old one.
+
+**Working explanation**: `half_spread` has a direct, dense, every-tick effect on reward via
+`spread_cost` -- a clean gradient. `reservation_offset`'s effect on reward is far more indirect,
+mediated entirely through the inventory it creates interacting with `holding_pnl`, a term
+dominated by exogenous price moves (86.7%+ of reward variance, measured earlier this session)
+rather than the agent's own choice -- a much weaker, noisier training signal. Combined with the
+actor's dropout (0.2, present in every layer) and CQL's conservative pressure discouraging
+deviation from the dataset, the network may have found that ignoring state and defaulting to a
+small fixed skew was easier than learning genuine inventory-conditional behaviour within budget.
+
+**Not yet fixed.** Candidate directions, not yet decided or implemented: reduce/remove actor
+dropout specifically (a plausible, cheap, low-risk first thing to test given it directly adds
+noise to an already-weak gradient signal); increase actor learning rate relative to the critic's;
+or accept that a shared-across-candidates policy may need an explicit auxiliary signal to learn
+inventory-conditional reservation-price skewing at all, given how weak and delayed its true causal
+path to reward is. Needs to be scoped and presented before another retrain, given the retrain
+budget already spent this session.
