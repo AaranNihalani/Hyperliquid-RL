@@ -156,9 +156,19 @@ def build_cql_config(dataset: MDPDataset = None) -> CalQLConfig:
     else:
         observation_scaler, action_scaler, reward_scaler = (
             MinMaxObservationScaler(), MinMaxActionScaler(), MinMaxRewardScaler())
-    encoder_factory = VectorEncoderFactory(
+    # Separate actor/critic encoder factories (2026-09-13): dropout was previously shared at 0.2
+    # for both, but the actor's confirmed weaker, more indirect gradient (see actor_weight_decay's
+    # own asymmetric treatment below, and configs/base.yaml's actor_dropout_rate comment) makes it
+    # disproportionately vulnerable to dropout's added stochasticity on already-weak, noisy signal
+    # dimensions -- the critic isn't the network that collapsed, so its dropout is left unchanged.
+    actor_encoder_factory = VectorEncoderFactory(
         hidden_units=AGENT_CFG['hidden_dims'],
-        dropout_rate=AGENT_CFG['dropout_rate'],
+        dropout_rate=AGENT_CFG['actor_dropout_rate'],
+        activation=AGENT_CFG['activation'],
+    )
+    critic_encoder_factory = VectorEncoderFactory(
+        hidden_units=AGENT_CFG['hidden_dims'],
+        dropout_rate=AGENT_CFG['critic_dropout_rate'],
         activation=AGENT_CFG['activation'],
     )
     # CreditRL uses a single learning rate for the critic only (Report 02's own explicit
@@ -176,8 +186,8 @@ def build_cql_config(dataset: MDPDataset = None) -> CalQLConfig:
             clip_grad_norm=AGENT_CFG['critic_grad_clip_norm'],
         ),
         actor_optim_factory=AdamFactory(weight_decay=AGENT_CFG['actor_weight_decay']),
-        actor_encoder_factory=encoder_factory,
-        critic_encoder_factory=encoder_factory,
+        actor_encoder_factory=actor_encoder_factory,
+        critic_encoder_factory=critic_encoder_factory,
         n_critics=AGENT_CFG['n_critics'],
         conservative_weight=AGENT_CFG['cql_alpha'],
         alpha_threshold=AGENT_CFG['alpha_threshold'],

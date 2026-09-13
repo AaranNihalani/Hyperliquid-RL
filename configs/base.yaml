@@ -160,7 +160,30 @@ agent:
                            # negative inputs, so a unit can't get permanently stuck at exactly
                            # zero the way it can under plain ReLU -- the standard, well-documented
                            # fix for this exact failure mode, not a re-guess at a hyperparameter.
-  dropout_rate: 0.2
+  critic_dropout_rate: 0.2
+  actor_dropout_rate: 0   # was 0.2 (shared with the critic) through every run before 2026-09-13.
+                           # Root cause of a confirmed actor-collapse isolated to one output head
+                           # (reservation_offset): direct weight inspection showed its mu-head
+                           # weight row had an L2 norm ~40x smaller than half_spread's healthy row
+                           # (0.056 vs 2.263), meaning the actor's output for that dimension was
+                           # almost entirely bias-driven, ignoring state. reservation_offset's
+                           # effect on reward is indirect (mediated through holding_pnl, which is
+                           # dominated by exogenous price noise -- 86.7%+ of reward variance,
+                           # measured directly), so its true gradient is already weak; the critic
+                           # itself was also confirmed non-flat but NOT inventory-conditional in
+                           # the correct (mean-reverting) direction, and real historical data does
+                           # show the correct-sign relationship on average (mean corr(inventory,
+                           # reservation_offset) = -0.162 across real episodes) but weakly and
+                           # noisily (median -0.076, only 30.7% of episodes with |corr|>0.3) --
+                           # exactly the kind of already-weak, already-noisy signal that dropout's
+                           # added stochasticity makes disproportionately harder to learn from,
+                           # relative to half_spread's dense, clean spread_cost-driven gradient.
+                           # Dropped to 0 for the actor specifically -- kept unchanged for the
+                           # critic, which is not the network that collapsed -- the same
+                           # asymmetric-fix pattern already used for weight_decay above (this
+                           # project's earlier finding that the actor's much weaker, indirect
+                           # gradient than the critic's direct TD-regression signal makes it more
+                           # vulnerable to any regularizing force the critic tolerates fine).
   action_scaler: min_max   # d3rlpy scaler name, applied to (bid_offset, ask_offset)
   scaler: min_max          # d3rlpy scaler name, applied to observations
   reward_scaler: min_max   # d3rlpy scaler name, applied to the reward column

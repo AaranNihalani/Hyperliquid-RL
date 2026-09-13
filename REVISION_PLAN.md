@@ -2460,3 +2460,48 @@ or accept that a shared-across-candidates policy may need an explicit auxiliary 
 inventory-conditional reservation-price skewing at all, given how weak and delayed its true causal
 path to reward is. Needs to be scoped and presented before another retrain, given the retrain
 budget already spent this session.
+
+## Further diagnosis before deciding: critic is not flat, but also not inventory-conditional (2026-09-13)
+
+Checked whether the actor-collapse finding above was the same "conservative_weight flattens
+weak-signal dimensions" mechanism already found and fixed once (calibrated to 0.1), just recurring
+at finer grain now that the action space split a blended pair into a strong-signal
+(`half_spread`) and weak-signal (`reservation_offset`) dimension. It is not: a direct Q-sweep on
+`reservation_offset` (5 real states) shows a genuine, non-flat, monotonic relationship (~1.3-2.4
+point range) -- ruling out "the critic can't differentiate this dimension at all."
+
+But swept against 5 states spanning real inventory from -86 to +757, the critic wants MORE
+POSITIVE `reservation_offset` at **every** inventory level tested, with no sign flip. A genuine
+Avellaneda-Stoikov mean-reversion relationship should flip direction with inventory (short ->
+skew up; long -> skew down); this doesn't. The critic itself has not learned the inventory-
+conditional relationship, not merely failed to have the actor follow one that exists.
+
+**Checked whether that relationship exists in the real, pooled training data at all** (per-episode
+correlation between inventory and the real candidate's own `reservation_offset`, 192 episodes with
+variation): mean correlation **-0.162** (correct, mean-reverting sign), 68.8% of episodes
+negative-signed -- the signal is real, not fabricated. But it is weak and noisy: median only
+-0.076 (close to zero), only 30.7% of episodes with |corr|>0.3. Real market-making discipline on
+inventory, even among Report 00's top-1% candidates, is inconsistent hour-to-hour -- this is a
+genuinely hard learning problem (a weak, noisy, correct-on-average signal, pooled across ~150
+candidates of varying quality, competing against `half_spread`'s dense, clean, immediate
+`spread_cost` gradient), not simply an isolated bug with a one-line fix.
+
+**Decision**: fix the confirmed, cheap, low-risk actor-side issue first (dropout was disprop-
+ortionately harming an already-weak gradient) and re-measure, rather than assume a bigger
+intervention (training-data filtering by candidate quality, or accepting this as a disclosed
+limitation) is needed before checking whether the cheap fix alone helps.
+
+## Fix implemented: actor-only dropout removed (2026-09-13)
+
+`dropout_rate=0.2` was shared between actor and critic. Split into `actor_dropout_rate=0` (was
+0.2) and `critic_dropout_rate=0.2` (unchanged) -- the critic is not the network that collapsed, so
+its dropout is left alone, matching the same asymmetric-fix pattern already used for
+`weight_decay` (the actor's much weaker, indirect gradient than the critic's direct TD-regression
+signal makes it more vulnerable to any regularizing force the critic tolerates fine). Implemented
+via separate `actor_encoder_factory`/`critic_encoder_factory` in `cql_trainer.py` (previously one
+shared factory). Verified: `build_cql_config()` now reports actor dropout 0, critic dropout 0.2.
+
+Launched immediately given explicit direction -- see the launch record below. On completion:
+re-check the actor's `mu`-head weight-row norms (previously 0.056 vs 2.263, a ~40x gap) and
+whether the critic's/actor's `reservation_offset` behaviour now flips sign with real inventory,
+not just whether the backtest number looks better.
