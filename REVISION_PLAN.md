@@ -2549,3 +2549,33 @@ already-weak signal below what the critic can extract in 100k steps. Next test: 
 to a stricter candidate subset (higher MM score) and re-run the sign-flip check specifically,
 before considering the weak signal an inherent, disclosable limitation rather than a fixable data
 composition issue. Not yet implemented -- needs scoping given the retrain budget already spent.
+
+## Option 1 (data-quality filtering) tested two ways, cheaply, before any retrain: both negative
+
+**First check**: does Report 00's own `mm_score` predict the inventory/`reservation_offset`
+correlation strength? No -- quartile breakdown (2,501 episodes) shows Q1 (lowest `mm_score`) has
+the STRONGEST mean correlation (-0.223, 40.1% strongly-signed), Q4 (highest) is weaker (-0.185,
+28.2%), no monotonic relationship. `mm_score` measures maker ratio/two-sided coverage/quote
+uptime -- a genuinely different property from "skews quotes by own inventory," which Report 00
+never measured. Ruled out before writing any training code.
+
+**Second check**: a bespoke filter, more surgical than `mm_score` -- computed each (address, coin)
+candidate's own inventory/`reservation_offset` correlation, pooling all their real ticks across
+fold 5's TRAINING days only (no leakage into the test day). Of 164 candidates with a computable
+correlation, only 18.3% show `corr < -0.3` (meaningfully strong, correctly-signed). Trained a
+15k-step proxy on ONLY these 30 strongest-signal candidates (63.1M transitions, 216 files). Result:
+the sign-flip test still fails completely (Q wants "more positive" at every inventory level from
+-5.29 to +7.03), and the Q-range across the full sweep is only 0.07 -- essentially flat, less
+differentiated than the unfiltered dataset showed at the same point. Caveat: only a 15k-step short
+proxy on a narrower dataset, so this could reflect an undertrained critic rather than a definitive
+absence of signal -- but it gives no positive evidence to justify a full 100k-step retrain on this
+specific idea.
+
+**Conclusion**: Option 1 (data-quality/composition filtering), tested two distinct ways at the
+cheap-check stage, shows no promise. Not spending a full retrain cycle on it without new evidence.
+Decision on how to proceed (Option 2: reward restructuring, not recommended given this session's
+reward-shaping track record and the defensibility cost of hand-coding the AS answer into the
+reward; or Option 3: accept and honestly disclose this as a genuine finding -- the secondary agent
+learns dense, immediate reward components well but does not demonstrate clean inventory
+mean-reversion, which the real data itself only weakly and inconsistently exhibits even among
+high-quality candidates) is with Aaran.
