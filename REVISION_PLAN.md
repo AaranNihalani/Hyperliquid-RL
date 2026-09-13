@@ -2647,3 +2647,88 @@ match. Since backtest behaviour is mechanically governed by the action scaler's 
 (itself derived from the re-clipped labels), this should still give a real directional signal on
 whether a higher floor reduces fill count, before committing to a real corpus rebuild + full
 retrain. 15k-step proxy, checking the real backtest on all 3 coins. Estimated completion ~19:50.
+
+## Result (completed 19:46): median floor produced the SAME byte-identical result -- a 4th confirmation, and the real breakthrough
+
+The median-floor proxy produced **exactly the same** 76,201/44,772/27,321 fills and -762.01/
+-4,477.2/-54,642.0 inventory as `invpen3x`/`invpen10x` and the earlier threshold-gated sweep --
+four independently-trained checkpoints, genuinely different weights (confirmed by direct
+prediction comparison), converging on byte-identical discrete backtest outcomes. Raising the
+floor 4-5x should have reduced fills under the fill-saturation hypothesis; it changed nothing,
+which falsified that hypothesis and forced a full mechanical audit of `backtest_policy.py` instead
+of another reward/data-side guess.
+
+**Root cause, found by direct instrumentation of `run_policy_backtest` (not the reward, not the
+data composition, not `half_spread` at all):**
+
+1. The `MinMaxActionScaler` fitted on the training corpus has a fitted range of
+   `reservation_offset ∈ [-2512.4, 2216.7]` bps and `half_spread ∈ [5.4, 4722.8]` bps. The 99th
+   percentile of the real corpus is only `±150-760` bps -- the fitted range is stretched 3-15x
+   wider than realistic behaviour by an extreme minority of outlier training labels
+   (`reservation_offset` as low as -3106bps, `half_spread` as high as 4727bps, present in only
+   ~0.001-0.01% of the 360M-row corpus). Any time the actor saturates near its output boundary,
+   the inverse-scaled real-dollar action is catastrophic rather than merely suboptimal.
+2. The trigger for that saturation is a genuine train/backtest state mismatch: `time_in_episode_s`
+   resets from ~3599s to ~1.3s at an hour/day-file boundary (confirmed at trade index 382,904 of
+   459,105 on the BTC test day, exactly at the Dec-11→Dec-12 midnight crossing inside the 6am-6am
+   trading-day window). That specific combination -- near-zero `time_in_episode_s` alongside the
+   other market features present at that point in the real day -- never co-occurred this way in
+   training, and the actor responds by snapping `reservation_offset` to exactly the scaler's
+   minimum (-2512.4 bps, i.e. -25.1% of mid) and staying pinned there for the rest of the day.
+3. With `reservation_offset` at -25.1%, the whole quote band shifts so far below real price that
+   `ask` (≈69,296 against a real price of ≈92,482 on this test day) satisfies `px >= ask` on every
+   single subsequent tick -- a guaranteed forced sell, not a filled limit order. `76,201` is not a
+   coincidental number: it is exactly `459,105 - 382,904`, i.e. every remaining trade of the day
+   after the collapse. This is what drains inventory to -762 BTC and equity to -$17.7M.
+
+**This resolves the entire "byte-identical backtest" mystery.** None of `inventory_penalty`,
+`half_spread` floor, or the Option-1 data filters were ever being fairly tested -- every backtest
+so far has been dominated by this single catastrophic collapse event, which none of those levers
+touch (it isn't about inventory cost, spread width, or candidate selection; it's a scaler-range
+outlier problem plus an out-of-distribution state discontinuity). This also means the "actor
+collapse" / failed sign-flip-test findings from earlier in the day are likely *entangled with*,
+not fully independent of, this bug -- once `reservation_offset` output is dominated by a corrupted
+few-outlier-driven scaler range, weight-level diagnostics on the `mu` head are harder to interpret
+cleanly.
+
+### Fix plan (agreed 2026-09-13, not yet executed)
+
+1. **Winsorize `reservation_offset` and `half_spread` training labels** before the action scaler
+   is fit -- clip at a robust percentile (e.g. 0.5th/99.5th, exact cutoffs TBD by inspecting the
+   corpus distribution once more precisely) in `episode_construction_full.py`, alongside the
+   existing `half_spread` floor clip (not a replacement for it -- the floor sets a *minimum*
+   `half_spread`; this separately caps *both* dimensions' extreme tails so the scaler's fitted
+   range reflects realistic quoting behaviour instead of a handful of corrupted outlier ticks).
+2. **Correction (checked 2026-09-13, before executing):** `time_in_episode_s` resets every
+   calendar hour by construction (`hour_start_ts = ticks.floor('h')`,
+   `episode_construction_full.py:291`) -- this happens ~24 times/day in both training and the
+   backtest and is not itself an out-of-distribution event (the collapse did not fire at any of
+   the ~17 earlier hour boundaries that same day). The more likely mechanism: hour=0 UTC is a
+   low-liquidity window where the rare extreme outlier labels (the same ones stretching the
+   scaler's fitted range, see Step 1) plausibly cluster, so the actor may have specifically learned
+   "hour=0 -> extreme quote" from a handful of bad historical labels rather than from a genuine
+   state-space gap. Not a separate code fix -- check the hour-of-day distribution of the outlier
+   labels as part of Step 1's inspection, but the winsorization fix should remove this regardless
+   of the exact mechanism. Checked directly: outliers are non-uniformly distributed by hour
+   (hours 1, 15, 19, 21 are ~2-2.5x overrepresented relative to their overall share of the corpus),
+   but hour=0 itself is not dramatically overrepresented (4.0% overall vs 4.4% of outliers) -- so
+   this is a real but secondary detail, not a clean single-hour explanation. Winsorization remains
+   the primary fix regardless.
+3. **Full corpus rebuild** (not a cheap proxy this time) with both the label winsorization and the
+   existing per-coin `half_spread` floor applied together, since the reward/label distributions are
+   changing beneath the scaler fit -- a proxy re-clip at load time (as used for the median-floor
+   test) is not valid for a fix operating on the *tails* of the distribution, unlike the floor which
+   was a straightforward one-sided clip.
+4. **Full retrain** (100k steps, not a 15k proxy) against the rebuilt corpus, matching the standard
+   full-run protocol used for `rl_pilot_secondary_fold5`, since this is now a real candidate fix,
+   not another diagnostic sweep.
+5. **Re-run the full real backtest** on all 3 coins and confirm the catastrophic collapse is gone
+   (no state producing a `reservation_offset`/`half_spread` prediction near the old outlier-driven
+   scaler bounds) before returning to the sign-flip test and the low-inventory goal check --
+   `inventory_penalty` and the `half_spread` floor should only be re-evaluated (Step "re-run
+   earlier ruled-out tests") once this confound is confirmed removed, since every conclusion reached
+   about them so far was reached against a corrupted scaler range.
+6. If the collapse is fixed but the low-inventory / sign-flip behaviour still fails, `inventory_penalty`
+   and Option 1 (data filtering) are worth a second look with a trustworthy backtest under them --
+   the earlier negative results may have been contaminated by this same collapse event, not genuine
+   negative evidence.
