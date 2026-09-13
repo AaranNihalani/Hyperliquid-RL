@@ -2600,3 +2600,25 @@ action space still allowed free, costless crossing. Same cheap reward-rescaling 
 rebuild), 15k-step proxy per candidate, checking the REAL backtest (final inventory, fill count)
 directly on all 3 coins, not a Q-sweep proxy -- the actual goal is directly measurable this way.
 Estimated completion ~18:40-18:45.
+
+## Result (completed 18:43): inventory_penalty is not the right lever, even fully isolated -- third confirmation
+
+`3x` and `10x` produced **byte-identical results** (76,201/44,772/27,321 fills; -762.01/-4,477.2/
+-54,642.0 inventory on BTC/ETH/SOL) -- the exact same numbers already seen in two earlier,
+differently-confounded sweeps. `30x` killed the policy entirely (0 fills, all coins), the same
+dead/exploited split as every prior inventory-penalty test. This is now the fair test (crossing
+exploit closed, spread floor in place, actor dropout fixed) and it still shows no useful middle
+ground -- the policy's behaviour is essentially insensitive to how strongly inventory itself is
+penalised, right up until the penalty is strong enough to stop trading altogether.
+
+**Conclusion, now well-replicated rather than a single result**: `inventory_penalty`, at any
+strength or shape tested (always-on quadratic at multiple ranges, threshold-gated, against three
+different exploit-closure states), is not the lever that controls this policy's fill-rate/
+inventory behaviour. The behaviour is being driven by something the reward's inventory-cost terms
+don't reach -- most plausibly the residual, still-imperfect `reservation_offset` bias (Section
+above: weight-row partially recovered but the sign-flip test still fails), which the policy
+appears to execute through regardless of how expensive the resulting inventory position is made.
+Aaran's reframing (the goal is low inventory, not necessarily textbook AS skewing) was the right
+question to ask, but this specific lever (inventory_penalty) has now been tested fairly and does
+not deliver it. Decision on Option 2 (reward restructuring, not recommended) vs Option 3 (honest
+disclosure) remains open, now with stronger evidence behind it.
