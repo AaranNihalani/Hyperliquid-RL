@@ -2845,3 +2845,44 @@ against the fixed corpus.
 sign-flip test remains a useful, cheap diagnostic of *mechanism* (does the critic condition on
 inventory at all), but a candidate should be judged primarily on whether it actually keeps
 `final_inventory` small across BTC/ETH/SOL, not on whether the sign-flip test technically passes.
+
+## Result (2026-09-14, ~09:30): 15k-step proxy is itself an unreliable methodology, a second confound beyond the scaler bug
+
+`3x`/`10x`/`30x` produced the exact same fill counts as each other (76,201/44,772/27,321,
+BTC/ETH/SOL) -- byte-identical yet again, and coincidentally the exact same numbers seen in the
+PRE-fix corrupted-scaler runs. Initially alarming (checked directly whether this was the same
+scaler-collapse bug recurring): on synthetic random-noise test inputs, the checkpoints did predict
+constant, scaler-boundary-saturated actions -- but this was confirmed to be an artifact of testing
+with out-of-distribution random inputs (the observation scaler's fitted range has wildly different
+per-dimension scales, e.g. one feature's min is -679,046), not a real finding. On REAL states, all
+three checkpoints predict similar-but-genuinely-different values (`reservation_offset` -156 to
+-165bps, `half_spread` 828-842bps across the three configs) -- not boundary-collapsed.
+
+**Real conclusion**: 15,000 training steps is not a long enough budget for CQL to meaningfully
+differentiate its resulting policy based on how strongly `inventory_penalty` is weighted --
+early training is dominated by the conservative-loss term regardless of the reward reweighting,
+so the actor converges to nearly the same real-world quoting behaviour under 3x/10x/30x, producing
+near-identical discrete backtest outcomes despite genuinely different network weights. Last
+night's full 100k-step baseline retrain, by contrast, DID show materially different (realistic,
+non-degenerate) quoting behaviour from any 15k-step proxy checkpoint tested this session -- 100k
+steps is enough, 15k is not.
+
+**This is a second, independent reason every 15k-step "cheap proxy" conclusion this session
+(inventory_penalty at any range, the half_spread median-floor test, Option 1 data filtering) is
+untrustworthy**, on top of the scaler-outlier confound already found and fixed. Cheap proxies
+cannot be used to screen candidate reward configurations for this architecture/setup -- only a
+full 100k-step run is a fair test, which is significantly more expensive (~4-6h) than the ~30-40min
+15k-step proxies used throughout this debugging arc.
+
+### Launched (2026-09-14 11:37): full 100k-step retrain, inventory_penalty=1e-3 (10x)
+
+tmux `invpen10x_full`, log `/tmp/invpen10x_full.log`, device cuda:1 (cuda:0 is occupied by another
+user's unrelated job on this shared machine). Uses the same cheap reward-rescaling trick (rescales
+the already-baked `inventory_cost` column, mathematically identical to a genuine rebuild+retrain
+since `inventory_cost` is linear in the penalty weight) but now at the FULL 100k-step budget,
+against the exact same dataset-sampling protocol (max_files=150, seed=42, 8 episodes/file) as the
+standard pipeline. Picked 10x (the middle of the previously-tested range) as a single well-motivated
+candidate rather than sweeping 3 full runs (~15-18h). Will compare directly against last night's
+baseline (`experiments/20260914_033035_rl_pilot_secondary_fold5`, inventory_penalty=1e-4,
+final_inventory -1297.6/-5537.0/-14874.0 on BTC/ETH/SOL) -- judged on whether `final_inventory`
+actually shrinks, per the re-clarified success criterion above, not on sign-flip test results.
