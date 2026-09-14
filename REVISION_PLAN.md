@@ -2839,3 +2839,9 @@ directly, no corpus rebuild -- at the same `{3x, 10x, 30x}` multipliers, 15k-ste
 candidate, real backtest on all 3 coins after each. Checkpoints named
 `..._diagnostic_invpen{multiplier}x_postwinsorize`. This is the first fair test of this lever
 against the fixed corpus.
+
+**Success criterion, re-clarified (Aaran, 2026-09-14):** the disclosed goal is a small, bounded
+`final_inventory` in the real backtest, not necessarily textbook AS-style sign-flipping. The
+sign-flip test remains a useful, cheap diagnostic of *mechanism* (does the critic condition on
+inventory at all), but a candidate should be judged primarily on whether it actually keeps
+`final_inventory` small across BTC/ETH/SOL, not on whether the sign-flip test technically passes.
