@@ -2957,3 +2957,16 @@ fix.
 3. **If it succeeds** (final_inventory meaningfully shrinks): that's the fix -- write `[I]` around
    it, re-verify sign-flip behaviour on the winning checkpoint for completeness, and close out
    Report 02's pending line.
+
+### Launched (2026-09-14 19:07): half_spread floor re-test, done properly this time
+
+Raised `MIN_HALF_SPREAD` directly in `episode_construction_full.py` (not a load-time proxy) from
+the p10 floor to each coin's real median (BTC 5.4315, ETH 6.4283, SOL 7.0386 bps), applied before
+`spread_cost` is computed so the reward stays consistent with the actual clipped action -- fixes
+the inconsistency in the earlier (now-void) proxy test, on top of it also being confounded by the
+scaler-collapse bug and the 15k-step budget issue. tmux `medianfloor_full`, log
+`/tmp/medianfloor_full.log`, `run_full_pipeline.sh` on `cuda:1` (both GPUs are shared with other
+users' jobs right now; cuda:1 matches this session's diagnostic convention). Full corpus rebuild
+(~2h) + full 100k-step retrain (~4-6h, possibly slower than usual due to GPU compute contention
+from other users). Judged on `final_inventory` directly against the 1x-inventory_penalty baseline
+(BTC -1297.6, ETH -5537.0, SOL -14,874.0) -- this is the last of the three planned lever re-tests.
