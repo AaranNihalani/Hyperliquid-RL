@@ -102,7 +102,15 @@ MIN_HALF_SPREAD = {  # per-coin 10th percentile of real half_spread (bps of mid)
     # feeding the CQL actor's action-scaler minimum -- rather than another reward-shaping term,
     # given the established track record that reward shaping alone has not closed a single one of
     # this reward's degenerate-quote failure modes this session.
-    'BTC': 1.1074, 'ETH': 0.7708, 'SOL': 1.8657,
+    # 2026-09-14: raised from the p10 floor (BTC 1.1074, ETH 0.7708, SOL 1.8657, kept here for the
+    # record) to each coin's real MEDIAN half_spread, to fairly re-test the fill-saturation
+    # hypothesis (that excessive fill rate, not inventory_penalty, drives the runaway-inventory
+    # problem) on a full 100k-step retrain -- an earlier load-time-only proxy re-clip of this same
+    # value produced no change, but was confounded by both the scaler-collapse bug (since fixed,
+    # see RESV_OFFSET_CAP/HALF_SPREAD_CAP below) and an inconsistent reward (spread_cost computed
+    # from the OLD unfloored half_spread, not the re-clipped one). Floored here, before spread_cost
+    # is computed below, so the reward stays consistent with the actual clipped action this time.
+    'BTC': 5.4315, 'ETH': 6.4283, 'SOL': 7.0386,
 }
 
 # Per-coin (p0.1, p99.9) winsorization bounds for reservation_offset, and p99.9 upper bound for
