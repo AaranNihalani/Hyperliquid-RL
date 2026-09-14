@@ -2886,3 +2886,74 @@ candidate rather than sweeping 3 full runs (~15-18h). Will compare directly agai
 baseline (`experiments/20260914_033035_rl_pilot_secondary_fold5`, inventory_penalty=1e-4,
 final_inventory -1297.6/-5537.0/-14874.0 on BTC/ETH/SOL) -- judged on whether `final_inventory`
 actually shrinks, per the re-clarified success criterion above, not on sign-flip test results.
+
+## Result (completed 2026-09-14 15:33): inventory_penalty at 10x makes inventory WORSE, cleanly, on a fully trustworthy foundation
+
+| coin | baseline (1x) | 10x |
+|------|---------------|-----|
+| BTC  | final_inv -1297.6, 129,759 fills | final_inv **-3309.6**, 331,572 fills |
+| ETH  | final_inv -5537.0, 55,402 fills   | final_inv **-8095.9**, 89,079 fills |
+| SOL  | final_inv -14,874.0, 21,977 fills | final_inv **-27,446.0**, 27,407 fills |
+
+Inventory magnitude roughly doubled-to-tripled across all three coins; BTC's fill count jumped
+2.5x. This is a genuine, trustworthy negative result (real corpus, full 100k-step training, no
+scaler-collapse bug, no 15k-step proxy-budget confound) -- `inventory_penalty` doesn't just fail
+to help, it actively makes the runaway-inventory problem worse. Plausible mechanism: making
+`inventory_cost` a much larger share of the reward (76% of magnitude at 10x) taxes the *outcome*
+of one-sided trading more heavily but doesn't touch the *mechanism* driving it (which side keeps
+getting quoted tighter) -- with no other lever available to actually reduce one-sidedness, the
+extra reward pressure appears to destabilize training into more aggressive, higher-turnover
+quoting rather than more conservative position-holding.
+
+**`inventory_penalty` is now cleanly ruled out** as a fix for `[I]`, not merely "no effect" as
+earlier (confounded) tests suggested, but actively counterproductive. Two of the three planned
+re-tests are now done on a trustworthy foundation: sign-flip test (fails completely, critic never
+conditions on inventory) and inventory_penalty (backfires). Only the `half_spread` floor re-test
+remains.
+
+## Take stock (2026-09-14 ~19:00)
+
+**What's confirmed, on a clean foundation, this session:**
+1. The scaler-collapse bug (corrupted action-scaler range from outlier training labels) is fixed
+   and verified -- quoting is realistically priced now, no more boundary-pinned catastrophic fills.
+2. The sign-flip test fails completely and cleanly -- the critic has no inventory-conditional
+   value structure for `reservation_offset` at all, not a weak one.
+3. `inventory_penalty`, tested fairly for the first time (full 100k-step retrain, clean corpus),
+   makes the runaway-inventory problem WORSE, not better, at 10x.
+4. The 15k-step "cheap proxy" methodology used for most of this session's diagnostics is
+   unreliable for this architecture -- only full 100k-step runs are trustworthy, at ~4-6h each.
+
+**What's not yet tested on a clean foundation:** the `half_spread` floor (Step 3 of the plan) --
+its earlier "no effect from raising the floor" result was reached against the corrupted scaler
+and the same untrustworthy proxy budget as everything else, so it hasn't had a fair test yet.
+
+**Honest read:** given (2) and (3) are both now clean, strong negative results -- not proxy
+artifacts, not bugs -- the balance of evidence has shifted meaningfully toward this being a
+genuine property of the underlying real data (weak, noisy historical inventory-to-quote-skew
+relationship, confirmed independently via the bespoke correlation filter check) rather than a
+fixable training/reward-engineering problem. The `half_spread` floor is the last remaining lever
+in the current reward-shaping toolkit; if it also fails cleanly, five reward-shaping attempts
+across the full session (spread_cost floor/abs, inventory_penalty at multiple scales and gating,
+the reservation/half_spread reparameterization, the label winsorization, and this) would all have
+been tried and failed at achieving genuine inventory control through reward design alone -- at
+that point Option 3 (honest disclosure of this as a real limitation of offline RL on this dataset,
+not a bug) becomes the recommended path over Option 2 (further reward restructuring), and Report
+03's `[I]` section should be written up around that finding rather than delayed further chasing a
+fix.
+
+### Plan going forward
+
+1. **Launch the `half_spread` floor re-test** (last remaining untested lever) -- full 100k-step
+   retrain, not a 15k-step proxy, same reward-rescaling-style trick where feasible or a genuine
+   corpus re-clip if not, at the median floor tested before (BTC 5.43bps, ETH 6.43bps, SOL
+   7.04bps). Judge on `final_inventory` directly, same criterion as inventory_penalty.
+2. **If it also fails or backfires**: write up `[I]` around the honest finding -- the scaler bug
+   is fixed and documented as a genuine methodological contribution, the sign-flip/inventory_penalty/
+   half_spread-floor results are documented as three independent, clean, well-controlled negative
+   results, and the likely explanation (weak real-world inventory-to-quote-skew signal in the
+   underlying historical data) is disclosed directly rather than concealed or endlessly chased.
+   This is a legitimate, publishable finding in its own right (a documented limitation of offline
+   RL trained on real, unlabelled market-maker data), not a failure to hide.
+3. **If it succeeds** (final_inventory meaningfully shrinks): that's the fix -- write `[I]` around
+   it, re-verify sign-flip behaviour on the winning checkpoint for completeness, and close out
+   Report 02's pending line.
