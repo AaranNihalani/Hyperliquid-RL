@@ -2755,3 +2755,55 @@ baked into one real corpus, not a cheap load-time proxy). Once complete, re-run 
 on all 3 coins and confirm the collapse pattern (a prediction pinned near the old outlier-driven
 scaler bounds, causing every-remaining-tick forced fills) is gone before revisiting
 `inventory_penalty`/floor conclusions or the sign-flip test.
+
+## Result (completed 2026-09-14 03:35): the scaler-collapse catastrophe is fixed -- a real, separate problem remains
+
+Pipeline ran end to end overnight (~2h corpus rebuild, ~4h train, checkpoint
+`experiments/20260914_033035_rl_pilot_secondary_fold5`). Backtest on all 3 coins:
+
+| coin | fills   | final inventory | equity        |
+|------|---------|------------------|---------------|
+| BTC  | 129,759 | -1297.59         | -$2,021,438   |
+| ETH  | 55,402  | -5537.00         | -$277,087     |
+| SOL  | 21,977  | -14,874.00       | -$73,867      |
+
+Genuinely different numbers from the old byte-identical 76,201/-762 (BTC), 44,772/-4477 (ETH),
+27,321/-54,642 (SOL) -- rules out the corrupted-scaler bug as a coincidence, and SOL's magnitude
+improved substantially (max |inventory| dropped ~3.7x). Confirmed directly (not just inferred from
+the different numbers): the action scaler's fitted range on the new checkpoint is
+`reservation_offset ∈ [-986.4, 661.6]`, `half_spread ∈ [0.77, 1685.2]` -- exactly the configured
+winsorization caps, not the old corrupted `[-2512.4, 2216.7]` / `[5.4, 4722.8]`. Traced the actual
+fill-by-fill BTC backtest: `reservation_offset`/`half_spread` stay in a realistic, sane range
+throughout the day (-10 to -51 bps / 10-16 bps) -- **no pinning to a scaler boundary, no
+guaranteed-forced-fill mechanism.** The specific catastrophic bug this fix targeted is confirmed
+resolved.
+
+**A real, separate, non-bug problem remains**: every traced fill on the BTC test day is a SELL
+(none are BUYs), with inventory draining monotonically from 0 to -1297.6 over the day at a steady
+rate. This is not the scaler bug -- quotes are realistically priced now -- it is a genuine learned
+one-sided bias: the policy consistently prices its ask slightly better than its bid all day,
+every day, rather than skewing its quote to mean-revert as inventory builds up. This is the same
+underlying issue the sign-flip test and every inventory_penalty test this session were trying to
+diagnose, but now observable on a trustworthy foundation for the first time.
+
+**Consequence for every earlier "ruled out" conclusion**: `inventory_penalty` (3x/10x/30x),
+the `half_spread` floor (median test), and the Option-1 data-quality filters were ALL tested
+against the corrupted scaler and may have been dominated by the collapse bug rather than reflecting
+genuine evidence about those levers. None of those verdicts should be treated as final.
+
+### Next plan (agreed 2026-09-14, not yet executed)
+
+1. **Re-run the sign-flip test** on this new checkpoint directly (real states spanning a wide
+   range of real inventory values, checking whether the critic's preferred `reservation_offset`
+   direction flips sign with inventory) -- cheap, no retrain needed, answers whether the
+   one-sided bias is literally direction-blind (never flips) or just weak/rarely triggered.
+2. **Re-test `inventory_penalty`** on the now-clean corpus using the same cheap reward-rescaling
+   method (rescale the already-baked `inventory_cost` column, no rebuild) at a comparable range to
+   before ({3x, 10x, 30x} baseline), since the earlier "byte-identical, no effect" conclusion is no
+   longer trustworthy -- this lever may behave completely differently now that it isn't being
+   swamped by the collapse bug.
+3. **Re-test the `half_spread` floor** (median proxy) similarly, for the same reason -- the earlier
+   "no effect from raising the floor" result was also confounded by the collapse bug.
+4. Only after 1-3 either show a genuine lever that works, or are genuinely re-confirmed negative on
+   a clean foundation, revisit the Option 2 (reward restructuring) vs Option 3 (honest disclosure)
+   fork for `[I]`.
