@@ -2807,3 +2807,35 @@ genuine evidence about those levers. None of those verdicts should be treated as
 4. Only after 1-3 either show a genuine lever that works, or are genuinely re-confirmed negative on
    a clean foundation, revisit the Option 2 (reward restructuring) vs Option 3 (honest disclosure)
    fork for `[I]`.
+
+## Step 1 result (2026-09-14, ~07:15): sign-flip test re-run on the clean checkpoint -- fails cleanly, no confound left
+
+Ran the same sign-flip test (real states spanning inventory percentiles 1/5/25/50/75/95/99,
+checking whether Q's preferred `reservation_offset` direction flips sign with inventory) against
+`experiments/20260914_033035_rl_pilot_secondary_fold5`. **It fails completely and unambiguously**:
+across every inventory level tested (-279.8 to +344.3, spanning short and long), the critic always
+prefers a MORE NEGATIVE `reservation_offset` -- never flips. This matches the real backtest's own
+observed behaviour exactly (every traced BTC fill was a sell). Since the scaler-collapse bug is
+now confirmed fixed (previous section), this is the cleanest, least-confounded version of this
+result all session -- the critic genuinely has no inventory-conditional value structure for
+`reservation_offset`, not a weak or noisy one.
+
+Combined with the earlier (pre-fix, but methodologically separate) finding that even the top ~18%
+of candidates by their own strongest real historical inventory/reservation_offset correlation
+(bespoke correlation filter, `corr < -0.3`) failed to produce sign-flipping behaviour in a direct
+retrain, this points increasingly at a genuine property of the real underlying data (weak, noisy
+historical inventory-to-quote-skew relationship, mean correlation only -0.162 across candidates)
+rather than a fixable bug or reward-shaping gap -- five reward-shaping attempts plus one real
+structural bug fix have not moved this. Not fully conclusive yet (inventory_penalty and the floor
+still need re-testing on this clean baseline before ruling out a lever entirely), but the odds have
+shifted toward Option 3 (honest disclosure of this as a real limitation) over Option 2 (further
+reward restructuring).
+
+## Step 2 launched (2026-09-14 07:30): inventory_penalty re-test on the clean, winsorized corpus
+
+tmux `invpen_postwinsorize`, log `/tmp/invpen_postwinsorize.log`: same cheap reward-rescaling
+method as the earlier (now-void) test -- rescales the already-baked `inventory_cost` column
+directly, no corpus rebuild -- at the same `{3x, 10x, 30x}` multipliers, 15k-step proxy per
+candidate, real backtest on all 3 coins after each. Checkpoints named
+`..._diagnostic_invpen{multiplier}x_postwinsorize`. This is the first fair test of this lever
+against the fixed corpus.
