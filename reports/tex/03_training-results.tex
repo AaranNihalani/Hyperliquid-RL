@@ -111,4 +111,95 @@ Best validation balanced accuracy reaches \textbf{66.43\%} (epoch 10), against a
 
 The trained encoder (discarding the classification head used only for this pretraining task) is what downstream RL episode state embeds each tick's order-book context with. This raised a resolution mismatch that had to be resolved before that could work: RL episodes are built at 70ms ticks -- genuine block-time resolution, since the RL agent is meant to replicate high-frequency traders -- while this encoder was trained on 1-second-spaced input, roughly 14 RL ticks apart. Directly querying the encoder at 70ms would feed it out-of-distribution input; naively downsampling the RL environment's own state to 1-second would discard most of the fine-grained detail the 70ms episode reconstruction was built to capture. The resolution, implemented and verified end-to-end (\texttt{src/agents/encoder\_bridge.py}), is to refresh the encoder's embedding once per second and hold it fixed across the intervening RL ticks, leaving the agent's own fast-moving state (inventory, quoted spread, time-in-episode) to update every 70ms as designed -- justified by the same autocorrelation-decay finding above (genuine order-book signal does not meaningfully change within a second at this market's scale), and considerably cheaper than running the attention-based encoder fourteen times more often than necessary. This is a deliberate departure from Guo et al.'s single consistent event-driven cadence, made explicit here rather than left implicit. Doing so also surfaced a data-coverage gap -- 1-second LOB snapshots did not originally exist for every day in the RL clean universe -- now checked directly against disk at call time (\texttt{src/agents/encoder\_bridge.py}'s \texttt{has\_1s\_lob}) rather than assumed from a fixed list, with the missing days' snapshots being built out directly rather than worked around; a full account, including final confirmation that every RL clean-universe day has coverage, belongs in this report's own Limitations once the RL training sections below are written.
 
+\section{Secondary Agent Training: Runaway Inventory and Its Diagnosis}
+\label{sec:secondary-training}
+
+Report 02, Section 6 left the secondary (handcrafted-feature) agent mid-investigation: the action-space reparameterization to a non-negative half-spread had closed the crossing exploit, but training against the corrected space was in progress at the time of writing. This section reports what that investigation found. \textbf{As of this writing, the final confirmatory training run described at the end of this section has not yet completed}; the mechanism-level findings and the diagnostic results up to that point are reported in full, since each is independently verified, but the concluding verdict on whether the fix generalizes is pending and will be added once that run finishes.
+
+\subsection{Actor collapse on the reservation offset}
+\label{sec:actor-collapse}
+
+With the crossing exploit closed, the trained policy's $\delta^r_t$ (reservation offset) output showed no dependence on inventory: direct inspection of the actor network's output-layer weights showed the $\delta^r_t$ row of the policy's $\mu$-head had collapsed to a near-zero-norm, bias-dominated state (L2 norm 0.056, against 2.263 for the co-trained $\delta^s_t$ row -- a $\sim$40$\times$ gap), meaning the actor had effectively stopped using the state to inform this one output dimension at all. The suspected cause: $\delta^s_t$ affects reward directly and densely (every tick, via the spread-cost term), while $\delta^r_t$ only affects reward indirectly, through holding PnL, itself dominated by exogenous price noise -- a much weaker, noisier gradient signal that a shared dropout rate (0.2, applied identically to both outputs) was disproportionately harming. Splitting the encoder's dropout asymmetrically (\texttt{critic\_dropout\_rate}=0.2 unchanged, \texttt{actor\_dropout\_rate}=0), mirroring an existing asymmetric fix already applied to weight decay for the same reasoning, grew the $\delta^r_t$ weight row's norm 4.4$\times$ -- a partial, not full, recovery: the actor now uses state information for this output, but a direct \emph{sign-flip test} (querying the trained critic's preferred $\delta^r_t$ direction at real states spanning a wide range of real historical inventory levels, checking whether it flips from favoring a positive offset when short to a negative one when long, the signature of genuine Avellaneda-Stoikov-style inventory-conditional skewing) still failed: the critic preferred the same direction at every inventory level tested, not a state-independent bias but not genuine mean-reversion either.
+
+\subsection{A structural bug in the action scaler, not a training failure}
+\label{sec:scaler-bug}
+
+Direct backtesting on real historical trading days initially appeared to confirm the sign-flip test's pessimistic reading, but showed a further, independent anomaly: three separately-trained checkpoints (\texttt{inventory\_penalty} at three different weights) produced \emph{byte-identical} backtest fill counts and terminal inventories, despite genuinely different network weights confirmed by direct prediction comparison. Instrumenting the backtest's fill logic directly traced the cause to real trade index 382,904 of 459,105 on the BTC test day, exactly at the trading day's internal midnight boundary: the policy's $\delta^r_t$ output snapped to \textbf{exactly} the fitted \texttt{MinMaxActionScaler}'s minimum value ($-2512.4$ basis points, i.e.\ $-25.1\%$ of mid) and stayed pinned there for the remainder of the day. At that offset, the resulting ask quote sat so far below the real market price that every single subsequent trade satisfied the fill condition unconditionally -- not a filled limit order in any meaningful sense, but a mechanical, forced sell on every remaining tick (76,201 fills, exactly the number of trades remaining after the collapse point).
+
+The root cause was not a training instability but a data-quality issue feeding the actor's own action-rescaling layer: the scaler's fitted range is set by the corpus's most extreme labels, and an extreme minority of ticks (0.001--0.01\% of the 360-million-row training corpus, concentrated almost entirely in SOL) carried $\delta^r_t$/$\delta^s_t$ values far outside realistic quoting behaviour ($\delta^r_t$ as low as $-3106$ bps, $\delta^s_t$ as high as $4727$ bps, against a 99th-percentile magnitude of only a few hundred bps) -- stretching the scaler's fitted bounds 3--15$\times$ wider than genuine behaviour ever requires. Any time the actor's output saturates near its tanh boundary (an ordinary, common occurrence, not itself a symptom of anything wrong), the resulting real-dollar action was catastrophic rather than merely suboptimal. The fix winsorizes both action dimensions at each coin's own (p0.1, p99.9) percentile before the scaler is fit, the same technique already used elsewhere in this project's reward construction (Report 02, Section 4, \texttt{trading\_pnl}/\texttt{holding\_pnl}), applied here to the training labels rather than the reward. Verified directly post-fix: quoted offsets on the same real backtest day stayed in a realistic, bounded range throughout (roughly $-10$ to $-51$ bps for $\delta^r_t$, $10$--$16$ bps for $\delta^s_t$) with no further boundary-pinning observed.
+
+\subsection{Isolating the real, remaining problem: a persistent one-sided bias}
+\label{sec:one-sided-bias}
+
+With the scaler bug fixed, the underlying inventory-management problem was still present, but now diagnosable on trustworthy ground. A direct fill-by-fill trace of the fixed checkpoint's BTC backtest showed every single fill across the full trading day was a sell, with inventory draining monotonically and steadily rather than mean-reverting -- realistically priced, not a bug, but a genuinely learned one-sided bias rather than the state-conditional skewing Avellaneda-Stoikov-style theory calls for. Re-run cleanly, the sign-flip test (Section~\ref{sec:actor-collapse}) confirmed this exactly: across real inventory levels from $-279.8$ to $+344.3$, the trained critic preferred a more negative $\delta^r_t$ at every level tested, with no sign flip anywhere in that range -- the cleanest, least-confounded version of this result obtained this session (Table~\ref{tab:sign-flip}).
+
+\begin{table}[htbp]
+\centering
+\caption{Sign-flip test on the scaler-fixed checkpoint: the critic's preferred $\delta^r_t$ direction at real states spanning a wide range of real historical inventory. A genuine mean-reverting policy would flip from favoring positive $\delta^r_t$ when short (negative inventory) to favoring negative $\delta^r_t$ when long (positive inventory); this checkpoint never flips.}
+\label{tab:sign-flip}
+\begin{tabular}{rrl}
+\toprule
+Real inventory & Predicted $\delta^r_t$ (bps) & Critic's preferred direction \\
+\midrule
+$-279.8$ & $3.98$  & more negative \\
+$-36.4$  & $-13.44$ & more negative \\
+$0.0$    & $0.97$  & more negative \\
+$61.2$   & $-16.04$ & more negative \\
+$344.3$  & $12.91$ & more negative \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Note on what "success" is judged against.} The sign-flip test measures one specific mechanism (textbook Avellaneda-Stoikov price-skewing); the project's actual disclosed goal is the broader one of keeping realized inventory small and bounded, which a policy could in principle achieve through other means the sign-flip test alone would not detect. Both criteria are reported throughout this section; final judgment on any configuration rests on realized \texttt{final\_inventory} in the real backtest, not on the sign-flip test passing.
+
+\subsection{Two candidate levers, tested against the fixed setup}
+\label{sec:levers}
+
+Two candidate fixes were tested, both against the now-fixed action scaler:
+
+\textbf{Inventory penalty.} Raising \texttt{inventory\_penalty} (the quadratic inventory-cost coefficient) to 10$\times$ its calibrated value, via a full 100,000-step retrain (not a short proxy run -- Section~\ref{sec:proxy-budget} below explains why that distinction turned out to matter), produced \emph{worse} inventory control on every coin tested, not better: final inventory roughly doubled to tripled relative to the $1\times$ baseline, with the BTC fill count increasing 2.5$\times$. The plausible mechanism: taxing the \emph{outcome} of one-sided trading more heavily does not correct the \emph{mechanism} producing it (which side keeps getting quoted tighter); with no other lever available to reduce the one-sidedness itself, the added reward pressure appears to destabilize training toward more aggressive, higher-turnover quoting rather than more conservative position-holding. This lever is considered ruled out, not merely ineffective (Table~\ref{tab:invpen}).
+
+\begin{table}[htbp]
+\centering
+\caption{\texttt{inventory\_penalty} at 10$\times$ its calibrated value, full 100,000-step retrain against the scaler-fixed corpus, real backtest on all three coins (2025-12-11).}
+\label{tab:invpen}
+\begin{tabular}{lrrrr}
+\toprule
+Coin & \multicolumn{2}{c}{Final inventory} & \multicolumn{2}{c}{Fills} \\
+     & 1$\times$ baseline & 10$\times$ & 1$\times$ baseline & 10$\times$ \\
+\midrule
+BTC & $-1297.6$   & $-3309.6$   & 129{,}759 & 331{,}572 \\
+ETH & $-5537.0$   & $-8095.9$   & 55{,}402  & 89{,}079 \\
+SOL & $-14{,}874.0$ & $-27{,}446.0$ & 21{,}977 & 27{,}407 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Half-spread floor.} The existing per-coin \texttt{MIN\_HALF\_SPREAD} floor (each coin's own real 10th-percentile historical spread) was raised to each coin's real median, on the hypothesis that excessive fill rate -- not the inventory-cost term -- was the actual mechanism driving runaway inventory: once a policy quotes tight enough to fill on nearly every approaching trade, the resulting fill sequence is close to a fixed property of the real trade data, largely insensitive to further reward reweighting. This produced a substantial, real improvement for two of the three coins (ETH final inventory improved roughly 13$\times$; SOL's runaway short position, previously the most severe of the three, resolved to an essentially flat terminal position) but left BTC's own result effectively unchanged. BTC's own real spread distribution is comparable in shape to ETH's (checked directly: p75/p90 of 15.65/98.97 bps vs.\ ETH's 20.0/105.4 bps), so the floor was not simply mis-set relative to BTC's own behaviour; the more likely explanation is BTC's much higher absolute trade count on a given day, which produces far more raw fill opportunities even at a proportionally similar floor. BTC's own floor was subsequently raised specifically, to its own real 75th percentile, leaving the already-improved ETH/SOL floors untouched (Table~\ref{tab:floor}).
+
+\begin{table}[htbp]
+\centering
+\caption{Half-spread floor progression, full 100,000-step retrain at each stage, real backtest on all three coins (2025-12-11). p10 is the original floor (Report 02, Section 4); median and BTC-p75 are this investigation's successive fixes.}
+\label{tab:floor}
+\begin{tabular}{lrrr}
+\toprule
+Coin & \multicolumn{3}{c}{Final inventory (fills)} \\
+     & p10 floor (baseline) & coin median & BTC-specific p75$^\dagger$ \\
+\midrule
+BTC & $-1297.6$ (129{,}759)   & $-1323.6$ (132{,}361) & $-650.2$ (88{,}853) \\
+ETH & $-5537.0$ (55{,}402)    & $-423.2$ (4{,}232)    & $-863.9$ (22{,}279) \\
+SOL & $-14{,}874.0$ (21{,}977) & $+18.0$ (25)          & $+9{,}892.0$ (6{,}362) \\
+\bottomrule
+\end{tabular}
+\vspace{4pt}
+\parbox{\linewidth}{\footnotesize $^\dagger$ETH and SOL's floors were unchanged between the median and BTC-p75 columns; the swing in their own results between these two columns is run-to-run training variance, not a config effect -- see Section~\ref{sec:proxy-budget}.}
+\end{table}
+
+\subsection{A methodology gap: training was not seeded}
+\label{sec:proxy-budget}
+
+Two further methodological findings affect how the results above should be read. First, an early, cheaper diagnostic protocol (15,000 gradient steps rather than the full 100,000-step training budget, used to screen candidate reward configurations quickly) was found to be unreliable for this architecture: three genuinely different \texttt{inventory\_penalty} configurations, trained for only 15,000 steps each, converged to statistically indistinguishable real-world quoting behaviour and identical discrete backtest outcomes -- not because the lever had no effect, but because 15,000 steps is not a long enough budget for this conservative offline-RL objective to differentiate its resulting policy from a shared, early-training starting point. Every conclusion drawn from a 15,000-step proxy this session was re-tested at the full 100,000-step budget before being reported as a finding.
+
+Second, and more consequential: training was not seeded anywhere in the pipeline beyond the dataset's own episode-sampling step. Comparing two full 100,000-step runs under an \emph{unchanged} configuration (only BTC's floor differed between them; ETH and SOL's configuration, and the resulting corpus files, were verified byte-identical) showed the two coins' backtest outcomes swing by up to two orders of magnitude (SOL's final inventory: $+18.0$ in one run, $+9{,}892.0$ in the other) from run-to-run training variance alone. Network initialization, minibatch order, and CUDA's own stochastic kernels were never fixed (Table~\ref{tab:floor}'s median vs.\ BTC-p75 columns for ETH/SOL are exactly this variance, not a real config effect). This was corrected (\texttt{d3rlpy.seed()}, \texttt{torch.manual\_seed}, \texttt{torch.cuda.manual\_seed\_all}, verified via two identical seeded runs producing byte-identical backtest results to the exact dollar) before drawing any further conclusion. \textbf{This means the half-spread-floor result reported in Section~\ref{sec:levers} above -- in particular the magnitude of ETH and SOL's improvement -- was obtained before seeding was fixed, and must be treated as provisional until reproduced under a fixed seed.} A final run, combining the BTC-specific floor with ETH/SOL's already-improved floors, training seed fixed throughout, was launched to obtain a trustworthy, reproducible reading on all three coins at once; \textbf{its result is pending at the time of writing and will be added to this section once it completes.}
+
 \end{document}
