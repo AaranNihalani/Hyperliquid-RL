@@ -3008,3 +3008,12 @@ ETH/SOL's medians untouched (they're already working). Requires another full reb
 retrain (the pipeline processes all 3 coins together, so ETH/SOL's already-working values get
 re-affirmed, not degraded, in the same rebuild). Judge success the same way: does BTC's
 `final_inventory` shrink meaningfully, without needing to re-verify ETH/SOL (already confirmed).
+
+### Launched (2026-09-15 07:34): BTC floor raised to its own p75
+
+`MIN_HALF_SPREAD['BTC']` raised from 5.4315 (median) to 15.6513 (BTC's own p75), ETH/SOL
+unchanged. Sanity-checked via `--profile-one-hour`: floor and `spread_cost` consistent. tmux
+`btcfloor_full`, log `/tmp/btcfloor_full.log`, `run_full_pipeline.sh` on `cuda:0` (both GPUs idle
+at launch, no contention this time). Full corpus rebuild (~2h) + full 100k-step retrain (~4h).
+Judged on BTC's `final_inventory` specifically (baseline -1297.6, median-floor attempt -1323.6 --
+looking for meaningful improvement toward SOL's +18.0/ETH's -423.2 magnitude).
