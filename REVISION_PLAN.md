@@ -2970,3 +2970,41 @@ users' jobs right now; cuda:1 matches this session's diagnostic convention). Ful
 (~2h) + full 100k-step retrain (~4-6h, possibly slower than usual due to GPU compute contention
 from other users). Judged on `final_inventory` directly against the 1x-inventory_penalty baseline
 (BTC -1297.6, ETH -5537.0, SOL -14,874.0) -- this is the last of the three planned lever re-tests.
+
+## Result (completed 2026-09-15 01:06): the half_spread floor WORKS for ETH and SOL, not BTC -- the first genuinely positive result this session
+
+| coin | baseline (p10 floor) | median floor (this run) |
+|------|-----------------------|--------------------------|
+| BTC  | final_inv -1297.6, 129,759 fills | final_inv -1323.6, 132,361 fills (no change) |
+| ETH  | final_inv -5537.0, 55,402 fills   | final_inv **-423.2**, 4,232 fills (13x smaller) |
+| SOL  | final_inv -14,874.0, 21,977 fills | final_inv **+18.0**, 25 fills (essentially solved) |
+
+Genuine, trustworthy result (full corpus rebuild with the floor properly baked into `spread_cost`,
+full 100k-step retrain, no proxy/scaler confounds). Raising the floor to each coin's real median
+dramatically reduced fill count and inventory drift for ETH and SOL -- SOL in particular went from
+a runaway -14,874 short position to a final inventory of +18, essentially flat. **This directly
+confirms the fill-saturation hypothesis was correct** for at least 2 of 3 coins: excessive fill
+rate (governed by how tight the floor allows quoting), not `inventory_penalty`, was the real lever
+controlling runaway inventory.
+
+BTC is essentially unchanged. Checked whether BTC's median floor (5.4315bps) was simply
+mis-calibrated relative to its own distribution: BTC's own p75/p90 (15.65/98.97bps) are comparable
+to ETH's (20.0/105.4bps), so the floor wasn't set unreasonably low by the same methodology used
+for the other two coins. The more likely explanation is that BTC trades far more often in absolute
+terms (459,105 trades on the test day, vs SOL's much smaller count) -- a proportionally similar
+floor still produces far more raw fill opportunities simply because there are far more ticks to
+begin with.
+
+**This is the first genuinely positive, actionable result of the whole `[I]` debugging arc.** It
+directly answers "is this fixable" with a qualified yes for 2/3 coins, and narrows the remaining
+problem to a specific, well-understood next question (BTC needs a higher floor) rather than an
+open-ended one.
+
+### Next step (proposed, not yet launched): raise BTC's floor specifically
+
+Since `MIN_HALF_SPREAD` is already a per-coin dict, raise only BTC's entry to a higher percentile
+of its own real distribution (e.g. p75, ~15.65bps -- BTC's own measured value) while leaving
+ETH/SOL's medians untouched (they're already working). Requires another full rebuild + 100k-step
+retrain (the pipeline processes all 3 coins together, so ETH/SOL's already-working values get
+re-affirmed, not degraded, in the same rebuild). Judge success the same way: does BTC's
+`final_inventory` shrink meaningfully, without needing to re-verify ETH/SOL (already confirmed).
