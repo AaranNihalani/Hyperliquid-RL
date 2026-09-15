@@ -3058,3 +3058,53 @@ these apart.
    immediately reveal if the effect size is larger or smaller than the run-to-run noise seen here.
 3. Given cost (~6h/run), this is a real resource decision -- discuss with Aaran before committing
    to N further full runs.
+
+### Launched (2026-09-15 14:41): combined config (BTC p75 + ETH/SOL median floors), seed fixed
+
+Seeding fix implemented and verified first (`d3rlpy.seed()`, `torch.manual_seed`,
+`torch.cuda.manual_seed_all` added to `train_pilot.py`; two identical 1000-step smoke-test runs
+confirmed byte-identical results before committing to the full run). tmux `allthree_seeded`, log
+`/tmp/allthree_seeded.log`, `run_full_pipeline.sh`, both GPUs idle at launch. Full corpus rebuild
+(~2h) + full 100k-step retrain (~4h). This is the first fully trustworthy (seeded, unconfounded by
+the scaler bug) test of the combined configuration.
+
+## Result (completed 2026-09-15 21:03): the fix does not hold up -- likely a favourable-seed artifact, not a robust effect
+
+| coin | row 7 (unseeded, BTC-p75) | row 8 (seeded, final) |
+|------|---------------------------|------------------------|
+| BTC  | final_inv -650.2, 88,853 fills   | final_inv **-1157.6**, 138,484 fills |
+| ETH  | final_inv -863.9, 22,279 fills   | final_inv **+4103.0**, 48,108 fills |
+| SOL  | final_inv +9,892.0, 6,362 fills  | final_inv **+117,628.0**, 58,814 fills |
+
+Worse than row 7 on every coin, most severely on SOL: +117,628.0 is the single largest inventory
+imbalance recorded across this entire investigation, exceeding even the pre-any-fix baseline
+(-77,736.0). Since rows 6/7 already demonstrated that an *unchanged* configuration can swing two
+orders of magnitude between seeds, and row 8 changes nothing about the configuration itself (only
+the seed), the most defensible reading is that row 6's apparent success (ETH/SOL improving sharply
+under the coin-median floor) reflected a favourable seed as much as, or more than, a robust effect
+of the floor itself. A single additional seeded run cannot distinguish "genuinely works, small
+variance" from "genuinely doesn't reliably work, large variance" -- it can only rule out treating
+any one run's result as conclusive, which is what this result does.
+
+**What remains standing regardless of this outcome**: the action-scaler winsorization fix
+(Section on the scaler-collapse bug) and the seeding fix itself are both independently verified,
+structural corrections to this project's pipeline -- genuine contributions, not undermined by this
+result. The sign-flip test's clean, repeated failure (Section on the persistent one-sided bias) is
+also independent of this seed-variance issue, since it's measured directly from network
+weights/Q-values on one checkpoint, not from a noisy single-day backtest outcome -- and this
+result makes that finding *more* credible, not less: a policy with genuine, robust inventory-
+conditional skewing would not be expected to swing two orders of magnitude in backtest outcome
+between random seeds. The magnitude of this seed-sensitivity is itself evidence that no robust,
+state-conditional inventory-management behaviour has been learned, consistent with the sign-flip
+test's own conclusion.
+
+**Decision point, not yet resolved**: whether *any* reward-shaping lever can reliably reduce
+inventory drift once seed-to-seed variance is properly accounted for has not been established, and
+establishing it would require multiple seeds per configuration (at ~6h/run each), not the
+single-seed comparisons used throughout this investigation so far. Given the professor's
+2026-09-16 call and his own suggestion of a hierarchical/restricted action space (see
+`papers/Robust Market Making - To Quote or Not To Quote.pdf`) as an alternative mechanism for
+inventory control, the recommended next step is to defer further multi-seed validation of the
+current reward-shaping approach until after that discussion, rather than pre-committing to more
+of the same before getting his input on whether the alternative architecture is worth pursuing
+instead.
