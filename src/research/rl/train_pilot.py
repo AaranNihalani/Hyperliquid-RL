@@ -23,6 +23,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent.parent.parent
 sys.path.insert(0, str(REPO))
 
+import d3rlpy
 import pandas as pd
 import torch
 import yaml
@@ -61,7 +62,18 @@ def main():
                     help='cap on trades processed per backtest day (pilot/sanity-check use -- '
                          'each trade is a full policy forward pass, ~500K trades/day otherwise)')
     p.add_argument('--device', default=DEFAULT_DEVICE)
+    p.add_argument('--seed', type=int, default=42,
+                    help='fixes network init, minibatch order, and CUDA ops via d3rlpy.seed()/'
+                         'torch.manual_seed -- found 2026-09-15 that this was NOT previously '
+                         'seeded anywhere (only dataset episode sampling was), which let identical '
+                         'configs produce wildly different backtest outcomes (e.g. SOL final_'
+                         'inventory +18.0 vs +9,892.0 under an unchanged config) -- see '
+                         'REVISION_PLAN.md, 2026-09-15.')
     args = p.parse_args()
+
+    d3rlpy.seed(args.seed)
+    torch.manual_seed(args.seed)
+    torch.cuda.manual_seed_all(args.seed)
 
     encoder, get_size_scaler = None, None
     if args.agent == 'primary':
