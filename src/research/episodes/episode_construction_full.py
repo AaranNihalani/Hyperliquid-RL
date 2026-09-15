@@ -110,7 +110,15 @@ MIN_HALF_SPREAD = {  # per-coin 10th percentile of real half_spread (bps of mid)
     # see RESV_OFFSET_CAP/HALF_SPREAD_CAP below) and an inconsistent reward (spread_cost computed
     # from the OLD unfloored half_spread, not the re-clipped one). Floored here, before spread_cost
     # is computed below, so the reward stays consistent with the actual clipped action this time.
-    'BTC': 5.4315, 'ETH': 6.4283, 'SOL': 7.0386,
+    # 2026-09-15: the median floor fixed ETH and SOL cleanly (final_inventory -5537.0 -> -423.2 and
+    # -14,874.0 -> +18.0 respectively, full 100k-step retrain, real backtest) but left BTC
+    # essentially unchanged (-1297.6 -> -1323.6). Checked and ruled out simple miscalibration --
+    # BTC's own p75/p90 (15.65/98.97bps) are comparable to ETH's (20.0/105.4bps), so the floor
+    # wasn't set unreasonably low by the same methodology; more likely BTC's much higher absolute
+    # trade volume (459,105 trades on the test day) produces far more fill opportunities even at a
+    # proportionally similar floor. Raising only BTC's entry to its own real p75 (~3x its median),
+    # leaving ETH/SOL untouched since they're already working.
+    'BTC': 15.6513, 'ETH': 6.4283, 'SOL': 7.0386,
 }
 
 # Per-coin (p0.1, p99.9) winsorization bounds for reservation_offset, and p99.9 upper bound for
