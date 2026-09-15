@@ -1,0 +1,71 @@
+CALL NOTES - 2026-09-16 6pm - status since the reports were sent
+====================================================================
+
+WHAT HAPPENED (in order)
+-------------------------
+1. Found and fixed a real bug: the CQL actor's action-rescaling layer was
+   corrupted by a tiny fraction of outlier training labels (mostly SOL),
+   causing catastrophic quote collapses in backtests. Fixed via winsorizing
+   the training labels. Verified working.
+
+2. Found and fixed a second real bug: training was never seeded (only data
+   sampling was). Identical configs could swing results by 2-3 orders of
+   magnitude purely from random initialization. Fixed properly, verified
+   with byte-identical repeat runs.
+
+3. Tested whether raising the half-spread quoting floor fixes runaway
+   inventory (the "agent won't stop trading itself into a huge position"
+   problem). First unseeded test looked great for ETH/SOL, so-so for BTC.
+
+4. Re-ran the SAME config with the seeding fix in place (the real, trustworthy
+   test) -> RESULT IS BAD. Worse than before on all three coins. SOL's final
+   inventory (+117,628) is the single worst result in the whole investigation
+   -- worse than before any fix was applied.
+
+WHAT THIS MEANS
+----------------
+- The floor "fix" was very likely a lucky random seed, not a real effect.
+  We can't yet tell "genuinely works, small variance" from "doesn't
+  reliably work, huge variance" -- that needs multiple seeds per config,
+  not the single-seed tests done so far (~6h per run).
+- The two bug fixes (scaler, seeding) are real and stand on their own,
+  independent of this result.
+- The sign-flip test (does the agent actually condition its quote on its
+  own inventory) has failed cleanly and repeatedly the whole time. This
+  new result makes that finding MORE credible: if the agent had learned a
+  genuine, robust inventory-management strategy, its behavior shouldn't
+  swing two orders of magnitude just from changing the random seed.
+- Bottom line: reward-shaping / floor-tuning has not produced a robust fix.
+  This increasingly looks like a real limitation of what this offline RL
+  setup can learn from this real (not simulated) market data, not a bug
+  we haven't found yet.
+
+WHERE THIS LEAVES THE PROJECT
+-------------------------------
+- Reports 00 and 01: solid, unaffected, already signed off.
+- Report 02: describes the corrected action space + reward, fine.
+- Report 03: the sent version needs a follow-up -- it says "pending,"
+  now resolved unfavorably. Local copy is already updated with the real
+  result and an honest concluding section.
+
+CARLO'S SUGGESTION (from his email)
+-------------------------------------
+Restrict the action space / use a hierarchical setup: let the agent
+choose whether to quote at all, or one-sided, instead of always forcing
+a continuous two-sided quote. Paper: Wang, Ventre & Polukarov, "Robust
+Market Making: To Quote, or not To Quote" (ICAIF '23) -- saved in papers/.
+Their version was on simulated data, not real logs, so it doesn't solve
+our specific "learning from real logs" problem, but the idea itself
+(give the agent an explicit inventory-management lever, rather than
+hoping continuous price-skewing emerges from reward shaping alone) is a
+genuinely different mechanism than anything tried so far.
+
+DECISION NEEDED FROM THIS CALL
+---------------------------------
+1. Send Carlo the corrected result before/during the call, or discuss live?
+2. Is it worth spending ~6h x multiple seeds to properly test whether ANY
+   reward-shaping lever has a real (not just seed-luck) effect, or should
+   we pivot straight to trying the hierarchical/restricted action space
+   Carlo suggested?
+3. Given time constraints, does this become a disclosed limitation in the
+   final report rather than something to keep chasing?
