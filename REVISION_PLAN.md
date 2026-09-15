@@ -3017,3 +3017,44 @@ unchanged. Sanity-checked via `--profile-one-hour`: floor and `spread_cost` cons
 at launch, no contention this time). Full corpus rebuild (~2h) + full 100k-step retrain (~4h).
 Judged on BTC's `final_inventory` specifically (baseline -1297.6, median-floor attempt -1323.6 --
 looking for meaningful improvement toward SOL's +18.0/ETH's -423.2 magnitude).
+
+## Result (completed 2026-09-15 13:26) and a critical methodology gap: training was never seeded
+
+| coin | median-floor run (BTC 5.4315) | BTC-p75 run (BTC 15.6513, ETH/SOL unchanged) |
+|------|-------------------------------|-----------------------------------------------|
+| BTC  | final_inv -1323.6, 132,361 fills | final_inv **-650.2**, 88,853 fills (looks better) |
+| ETH  | final_inv -423.2, 4,232 fills     | final_inv **-863.9**, 22,279 fills (looks worse) |
+| SOL  | final_inv +18.0, 25 fills         | final_inv **+9,892.0**, 6,362 fills (looks much worse) |
+
+BTC's own change (floor 5.4315 -> 15.6513) plausibly explains its improvement. But ETH and SOL's
+`MIN_HALF_SPREAD` was **not changed** between these two runs -- verified directly by reading the
+rebuilt corpus (`ETH` min half_spread 6.4283, `SOL` min half_spread 7.0386, both exactly as
+configured, unchanged). Yet their backtest outcomes swung dramatically with no config difference
+at all (SOL alone: +18.0 -> +9,892.0, a ~550x change in magnitude).
+
+**Root cause: training is not seeded.** `grep`-ed `cql_trainer.py`, `train_pilot.py`, and
+`run_full_pipeline.sh` for `seed`/`manual_seed` -- only the *dataset episode sampling* is seeded
+(numpy, seed=42); network weight initialization, minibatch shuffling, and CUDA's own stochastic
+ops are not fixed anywhere. Every "full 100k-step run" this session started from a different
+random initialization and different minibatch ordering, even under identical configs.
+
+**This means every full-run conclusion reached today (including the exciting ETH/SOL
+half_spread-floor result) must be treated as provisional, not confirmed** -- a single run's
+backtest outcome is not a stable measurement of a config's true effect at this level of run-to-run
+variance. The ETH/SOL "fix" might be genuine and this run just landed a bad seed, or the ETH/SOL
+"fix" might itself have been a lucky seed and the effect isn't real. We cannot currently tell
+these apart.
+
+### Plan: fix seeding, then replicate before trusting any conclusion
+
+1. **Add explicit seeding** to the training entrypoint (`train_pilot.py` and/or `cql_trainer.py`):
+   `torch.manual_seed`, `torch.cuda.manual_seed_all`, and confirm `d3rlpy` respects a fixed seed
+   for network init and minibatch sampling (check for a `d3rlpy.seed()` utility or equivalent).
+   This makes "same config -> same result" hold, which is the minimum bar for any of this
+   debugging arc's conclusions to be trustworthy going forward.
+2. **Re-run the two most consequential configs with a fixed seed, at least twice each** (different
+   seeds) to get a real read on variance: (a) the ETH/SOL median floor (to confirm or disconfirm
+   the exciting result), (b) BTC's p75 floor. Two replicates won't fully quantify variance but will
+   immediately reveal if the effect size is larger or smaller than the run-to-run noise seen here.
+3. Given cost (~6h/run), this is a real resource decision -- discuss with Aaran before committing
+   to N further full runs.
