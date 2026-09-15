@@ -3108,3 +3108,39 @@ inventory control, the recommended next step is to defer further multi-seed vali
 current reward-shaping approach until after that discussion, rather than pre-committing to more
 of the same before getting his input on whether the alternative architecture is worth pursuing
 instead.
+
+## Hierarchical/discrete action space: two feasibility checks launched overnight (2026-09-15 22:13/22:27)
+
+Motivated directly by the above: five reward formulations and one seeded confirmatory run have
+now failed to show a robust, seed-stable inventory-conditioning effect from a continuous
+`reservation_offset`. Hypothesis: a coarser, discrete "quote or don't" decision may be learnable
+more robustly from noisy real demonstration data than a fine-grained continuous skew, since it
+only has to capture "should I have exposure right now," not "exactly how much to skew." Matches
+Carlo's suggested paper (Wang/Ventre/Polukarov, ICAIF '23, `papers/Robust Market Making - To
+Quote or Not To Quote.pdf`).
+
+**Check 1 (2-action, tmux `hierarchical_feasibility`, log `/tmp/hierarchical_feasibility.log`)**:
+the paper's simplest variant -- quote both sides, or refuse entirely. No corpus rebuild needed:
+checked directly that the existing per-hour episode files already have valid, non-null `reward`
+for the ~21% of ticks where the real candidate didn't quote both sides (`spread_cost` already
+correctly zeroes via `.fillna(0)` in `episode_construction_full.py`; `trading_pnl`/`holding_pnl`/
+`inventory_cost` are independent of quote state). Discrete action = `reservation_offset.notna()`.
+Trained `DiscreteCQL` for 100k steps (much cheaper per-step than CalQL -- full run took under 10
+minutes, not hours). Evaluates: (a) whether Q(quote)-Q(refuse) shows genuine inventory-dependence
+(discrete analog of the sign-flip test), (b) a real backtest gating an existing trained continuous
+checkpoint's quotes by this discrete decision, vs. that checkpoint's continuous-only backtest.
+
+**Check 2 (4-action, tmux `hierarchical_4action`, log `/tmp/hierarchical_4action.log`)**: the
+paper's richer variant -- none / bid-only / ask-only / both. Required adding a `quote_state`
+column (0/1/2/3) to `episode_construction_full.py`, since the existing saved data collapses
+bid-only/ask-only/none into an indistinguishable NaN on the continuous labels. Purely additive --
+verified directly (reward still zero nulls, `quote_state==3` count consistent with
+`reservation_offset.notna()` count, differing only by the ~9.6% inverted-quote share which still
+counts as "both" since that's a reconstruction-timing artifact). Requires a full corpus rebuild
+(~2h, running now) before the 100k-step `DiscreteCQL` training (4-way action) and the same two
+evaluations, extended to 4 actions.
+
+Both use the fixed seed (42) from the earlier seeding fix. Results (Q-value inventory-dependence
+check + hierarchical backtest final_inventory/fills on all 3 coins) expected by ~02:00-05:00
+overnight -- check `/tmp/hierarchical_feasibility.log` and `/tmp/hierarchical_4action.log` for
+completion.
