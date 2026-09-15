@@ -370,6 +370,18 @@ def process_day_coin(date, coin, tick_ms=None, hour_range=None):
         # than merely costly. half_spread's non-negativity is enforced at the CQL actor's own
         # tanh-then-rescale action scaler (cql_trainer.py's _robust_bounds fits its minimum to 0
         # given clean, non-negative training labels here), not by a runtime clip.
+        # quote_state (2026-09-15, added for a hierarchical/discrete-action feasibility check,
+        # not yet used by the continuous [I] agent above): which side(s) the candidate actually
+        # had a live resting quote on at this tick, independent of the reservation_offset/
+        # half_spread pricing labels below (which collapse bid_only/ask_only/none into an
+        # indistinguishable NaN, since none of them have a valid continuous two-sided action).
+        # 0=neither side quoted, 1=bid only, 2=ask only, 3=both sides (including a stale/crossed
+        # own_ask<own_bid tick -- that is a reconstruction-timing artifact on which side updated
+        # last, not evidence the candidate wasn't attempting to quote both sides, so it is still
+        # labeled "both" here even though its continuous reservation_offset/half_spread label is
+        # NaN'd below).
+        ep['quote_state'] = (own_bid.notna().astype(int) + 2 * own_ask.notna().astype(int))
+
         own_reservation = (own_bid + own_ask) / 2
         ep['reservation_offset'] = (own_reservation - ep['mid']) / ep['mid'] * 10000
         ep['half_spread'] = (own_ask - own_bid) / 2 / ep['mid'] * 10000
