@@ -98,3 +98,25 @@ DECISION NEEDED FROM THIS CALL
    but given the correlation is ~0, there may be nothing there to imitate
    either. Worth Carlo's read on whether this is worth pursuing or if the
    data limitation should just be written up as the finding.
+
+NOTES
+
+ensure we replicate Guo paper
+work on primary agent
+such a high variance in states that learning is all over the place, never seen same state
+encoder should be doing most of the work
+check which features for LOB
+figures for the relationship between inventory and skew - get serious figures to understand
+make sure scaler is applied intelligently
+in neutrinos of order book, they are spoofing message board to get first onto the best quote
+spread is always one tick because there is always a queue of orders ready to refill bid/ask
+agents that spoof book don't skew, the ones that don't spoof may be skewing as they do proper market-making
+filter participants to the profitable ones - check how many are profitable
+more data diagnostics
+more analysis of the episodes and describing them themselves
+analyse things like spreads, AS quoting larger, PnL, clear separation between profitable and non-profitable
+get at close as possible to the guo paper, keep their parameters and models etc, move to primary agent
+if there are too many episodes in data then subsample etc, get a preliminary result to ensure algorithm works
+don't use all of the data if it doesn't work, can always scale it up such that there is a safe implementation
+check if guo et al paper published
+hammer the data until it works
