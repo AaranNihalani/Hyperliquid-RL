@@ -75,10 +75,14 @@ def load_day_coin(date: str, coin: str) -> pd.DataFrame:
 
 
 def raw_arrays(df: pd.DataFrame):
-    """Returns (mid: (T,), features: (T, 4, N_LEVELS)) -- channels bid_px, bid_sz, ask_px, ask_sz,
-    normalized bid/ask price as fractional offset from that tick's own mid, size log1p'd.
-    (An order-flow-imbalance channel was tried as a fifth feature and measured no improvement
-    over this 4-channel version -- see Report 03 Section 2 -- so kept at its simplest form.)"""
+    """Returns (mid: (T,), features: (T, 4*N_LEVELS)) -- price and size interleaved per level,
+    ordered [bid_px_0, bid_sz_0, ..., bid_px_9, bid_sz_9, ask_px_0, ask_sz_0, ..., ask_px_9,
+    ask_sz_9] (matching this project's own raw snapshot column order, and the adjacent
+    (price, size) pairing structure the encoder's first conv layer expects -- see
+    src/agents/encoder.py's module docstring). Price is a fractional offset from that tick's own
+    mid, size is log1p'd. (An order-flow-imbalance feature was tried in an earlier encoder
+    version and measured no improvement -- see Report 03 Section 2 -- so kept at its simplest
+    form.)"""
     bid_px = df[[f'bid_px_{i}' for i in range(N_LEVELS)]].to_numpy(dtype=np.float64)
     bid_sz = df[[f'bid_sz_{i}' for i in range(N_LEVELS)]].to_numpy(dtype=np.float64)
     ask_px = df[[f'ask_px_{i}' for i in range(N_LEVELS)]].to_numpy(dtype=np.float64)
@@ -90,34 +94,46 @@ def raw_arrays(df: pd.DataFrame):
     bid_sz_log = np.log1p(bid_sz)
     ask_sz_log = np.log1p(ask_sz)
 
-    features = np.stack([bid_px_norm, bid_sz_log, ask_px_norm, ask_sz_log], axis=1)  # (T,4,L)
+    T = len(df)
+    bid_interleaved = np.empty((T, 2 * N_LEVELS), dtype=np.float64)
+    bid_interleaved[:, 0::2] = bid_px_norm
+    bid_interleaved[:, 1::2] = bid_sz_log
+    ask_interleaved = np.empty((T, 2 * N_LEVELS), dtype=np.float64)
+    ask_interleaved[:, 0::2] = ask_px_norm
+    ask_interleaved[:, 1::2] = ask_sz_log
+
+    features = np.concatenate([bid_interleaved, ask_interleaved], axis=1)  # (T, 4*N_LEVELS)
     return mid, features
 
 
+SIZE_IDX = list(range(1, 4 * N_LEVELS, 2))  # odd positions in the interleaved [px, sz, ...] layout
+
+
 def size_scaler_stats(all_train_features: list):
-    """z-score stats for the two size channels (indices 1, 3), fit on train days only. Uses
-    nanmean/nanstd defensively -- a single NaN cell anywhere would otherwise silently poison the
-    whole statistic to NaN (a single row of an incompletely-populated order book did exactly this
-    for ETH/SOL before load_day_coin's leading-row trim was fixed to handle it directly)."""
-    cat = np.concatenate(all_train_features, axis=0)  # (sum_T, 4, L)
-    mean = np.nanmean(cat[:, [1, 3], :])
-    std = np.nanstd(cat[:, [1, 3], :])
+    """z-score stats for the size features (odd indices in the interleaved layout), fit on
+    train days only. Uses nanmean/nanstd defensively -- a single NaN cell anywhere would
+    otherwise silently poison the whole statistic to NaN (a single row of an incompletely-
+    populated order book did exactly this for ETH/SOL before load_day_coin's leading-row trim
+    was fixed to handle it directly)."""
+    cat = np.concatenate(all_train_features, axis=0)  # (sum_T, 4*N_LEVELS)
+    mean = np.nanmean(cat[:, SIZE_IDX])
+    std = np.nanstd(cat[:, SIZE_IDX])
     return mean, std
 
 
 def apply_size_scaling(features: np.ndarray, mean: float, std: float) -> np.ndarray:
     features = features.copy()
-    features[:, [1, 3], :] = (features[:, [1, 3], :] - mean) / std
+    features[:, SIZE_IDX] = (features[:, SIZE_IDX] - mean) / std
     return features
 
 
 def make_windows(mid: np.ndarray, features: np.ndarray):
     """Sliding windows of length WINDOW, each labeled by the forward mid-price return over
-    HORIZON ticks after the window's last tick. Returns (X: (N,WINDOW,4,L), fwd_ret: (N,))."""
+    HORIZON ticks after the window's last tick. Returns (X: (N,WINDOW,4*N_LEVELS), fwd_ret: (N,))."""
     T = len(mid)
     n_windows = T - WINDOW - HORIZON + 1
     if n_windows <= 0:
-        return np.empty((0, WINDOW, 4, N_LEVELS)), np.empty((0,))
+        return np.empty((0, WINDOW, 4 * N_LEVELS)), np.empty((0,))
     X = np.stack([features[i:i + WINDOW] for i in range(n_windows)])
     last_tick = np.arange(WINDOW - 1, WINDOW - 1 + n_windows)
     fwd_ret = (mid[last_tick + HORIZON] - mid[last_tick]) / mid[last_tick]
@@ -219,7 +235,7 @@ def run():
                              shuffle=False)
 
     encoder = LOBEncoder(n_levels=N_LEVELS, d_model=ENC_CFG['d_model'],
-                          n_heads=ENC_CFG['n_heads'], n_attn_layers=ENC_CFG['n_attn_layers'],
+                          n_heads=ENC_CFG['n_heads'], key_dim=ENC_CFG['key_dim'],
                           dropout=ENC_CFG['dropout'])
     model = LOBEncoderWithHead(encoder, n_classes=3).to(DEVICE)
     opt = torch.optim.Adam(model.parameters(), lr=ENC_CFG['learning_rate'])

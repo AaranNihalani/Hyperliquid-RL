@@ -159,9 +159,9 @@ encoder:
   horizon_ticks: 5                 # 5 seconds forward, at the edge of where the same ACF check
                                    # shows genuine short-term return predictability still exists.
   d_model: 64
-  n_heads: 4
-  n_attn_layers: 2
-  dropout: 0.1
+  n_heads: 10        # matches Attn-LOB's own MultiHeadAttention(num_heads=10, key_dim=16)
+  key_dim: 16
+  dropout: 0.0       # Attn-LOB's own architecture has no dropout in the encoder
   batch_size: 128
   learning_rate: 1.0e-3
   n_epochs: 30

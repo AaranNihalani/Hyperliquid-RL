@@ -56,7 +56,7 @@ DAYS_WITH_1S_LOB = DaysWithLOB()
 
 def load_encoder(checkpoint_path, device='cpu'):
     encoder = LOBEncoder(n_levels=N_LEVELS, d_model=ENC_CFG['d_model'], n_heads=ENC_CFG['n_heads'],
-                          n_attn_layers=ENC_CFG['n_attn_layers'], dropout=ENC_CFG['dropout'])
+                          key_dim=ENC_CFG['key_dim'], dropout=ENC_CFG['dropout'])
     encoder.load_state_dict(torch.load(checkpoint_path, map_location=device))
     encoder.eval()
     return encoder.to(device)
