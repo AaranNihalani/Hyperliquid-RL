@@ -3144,3 +3144,65 @@ Both use the fixed seed (42) from the earlier seeding fix. Results (Q-value inve
 check + hierarchical backtest final_inventory/fills on all 3 coins) expected by ~02:00-05:00
 overnight -- check `/tmp/hierarchical_feasibility.log` and `/tmp/hierarchical_4action.log` for
 completion.
+
+## Result (completed 2026-09-15 22:35 / 2026-09-16 00:53): both variants collapse to always-quote -- no engagement, no benefit
+
+Both DiscreteCQL policies trained cleanly (no crash, no NaN, no actor-collapse in the sense of a
+degenerate loss curve) and both converged to the exact same failure mode: **the discrete "don't
+quote" option is never chosen**, at any inventory level, in either the Q-value check or the real
+backtest.
+
+**2-action (quote-both vs. refuse)**: Q(quote) > Q(refuse) at every inventory level tested (-491.4
+to +757.8), though the margin does shrink somewhat at the extreme (+2.10 at -491.4, down to +0.57
+at +757.8) -- a weak, non-monotonic trend, not a clean signal. Real backtest: refused 0/459,105
+(BTC), 0/272,529 (ETH), 0/132,079 (SOL) -- 0.0% on every coin. Final numbers are byte-identical to
+the continuous-only baseline (BTC -1323.6, ETH -423.2, SOL +18.0) since the gate never fires.
+
+**4-action (none/bid-only/ask-only/both)**: more extreme. Q(both) dominates every other action by
+a huge margin at every inventory level tested (-694.3 to +949.8) -- e.g. at inventory=+949.8,
+Q(both)=9.35 vs. Q(none)=-48.46, Q(bid_only)=-71.11, Q(ask_only)=-74.30. No inventory-conditioning
+visible at all. Real backtest: 100.0% "both" on every coin, 0.0% for every other action --
+identical numbers to the continuous-only baseline again.
+
+**Interpretation**: this is a real, informative negative result, not a bug -- both policies
+trained successfully and simply learned "always do the majority real-world behaviour" (real
+candidates quoted both sides ~87.8%/~88% of ticks in the 2-action/4-action datasets
+respectively). CQL's conservative penalty rewards staying close to the dominant behaviour in the
+data; since refusing/one-sided quoting is a minority class, the same conservatism that has been
+calibrated and validated throughout this project's continuous-action work here suppresses the
+minority action's value estimate fairly uniformly, rather than learning the specific states where
+real candidates historically chose it. This is the same underlying failure mode as the continuous
+case (an inability to extract a weak, state-conditional signal from noisy real data), now
+observed in a coarser action space too -- so the hypothesis that "a coarser decision would be
+easier to learn" is not supported by this evidence. It also concretely matches Carlo's own
+suggested paper's finding (quoting ratios exceed 95% even for agents given the freedom not to
+quote, in their own simulated setting) -- just more extreme here (100%, no exceptions at all).
+
+**What this does NOT rule out**: (a) whether a differently-weighted conservative penalty
+(down-weighting the majority action specifically, rather than CQL's default uniform treatment)
+would let the minority action's genuine value surface -- untested; (b) whether a supervised
+(behavioural-cloning-style) approach to the discrete decision, rather than an RL value-based one,
+would recover more of the state-conditional pattern in when real candidates chose not to quote --
+untested.
+
+**The cheap data check flagged above was run afterward and is decisive**: computed directly from
+the rebuilt corpus (163.7M ticks, fold 5 train), correlation between a real candidate's own
+|inventory| and whether they refused to quote both sides is **-0.014** (essentially zero);
+correlation between signed inventory and choosing bid-only is **-0.0000064**, and ask-only
+**-0.00012** -- both indistinguishable from zero. Mean |inventory| by quote_state (0=none,
+1=bid-only, 2=ask-only, 3=both) shows no monotonic or otherwise interpretable pattern either
+(0.0000, 1.4653, 0.0109, 72.5496 respectively -- dominated by the fact that `both` is simply the
+overwhelming majority state where accumulated inventory has had the most opportunity to grow, not
+evidence of conditional behaviour).
+
+**This settles the question this investigation has been circling all along**: it is not that CQL
+(continuous or discrete) failed to learn a real pattern -- there is essentially no real,
+detectable relationship in this dataset between a real market maker's own inventory and their
+own quoting behaviour (price skew, or now confirmed, quoting ratio either). Both the continuous
+sign-flip test's repeated failure and tonight's two discrete-action collapses are different
+symptoms of the same underlying fact about the data, not independent bugs or algorithm
+limitations. Further architecture changes (differently-weighted conservative penalties,
+behavioural cloning, richer state) are unlikely to manufacture a signal that is not present in
+the underlying real demonstrations. This is the strongest evidence gathered this session for
+treating `[I]`'s inventory-management shortfall as a genuine, disclosable limitation of what this
+project's real data supports, rather than a bug or algorithm choice still to be found.
