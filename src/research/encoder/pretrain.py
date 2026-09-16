@@ -17,7 +17,7 @@ Data: 5 pretrain-week days x 3 coins, already reconstructed as 10-level LOB snap
 not randomly: the last day (2025-12-05) is held out as validation, the first four are trained
 on -- the same principle used for every other split in this project.
 
-Run from repo root, in tmux (see the module's own launch command in REVISION_PLAN.md / chat).
+Run from repo root, in tmux (a full pretraining run takes long enough to warrant it).
 """
 
 import sys

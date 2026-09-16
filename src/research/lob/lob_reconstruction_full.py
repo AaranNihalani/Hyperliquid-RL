@@ -5,35 +5,28 @@ see the existing-code search in reports/tex/02_training-design.tex Section 4) at
 frequency for every trading day in the pretrain window (Section 6.2, week 1: 2025-12-01
 through 2025-12-05), across all 3 coins.
 
-Rewritten from scratch (2026-08-17) after five rounds of incremental patching left a residual
-of correctness bugs that kept partially reappearing. Full debugging history below; the design
-that finally holds is simpler than any of the intermediate versions, not more complex.
-
-MECHANICS (validated first on a one-hour pilot, lob_reconstruction_pilot.py: zero crossed-book
+MECHANICS (validated on a one-hour pilot, lob_reconstruction_pilot.py: zero crossed-book
 violations across 20 checkpoints). book_diffs gives per-order events, not price-level deltas:
 'new' (has size), 'update' (partial fill/resize, has old+new size), 'remove' (order gone --
-carries NO size at all, so the size to subtract must already be known). A dict tracks each
+carries no size at all, so the size to subtract must already be known). A dict tracks each
 currently-open order's size and (side, price); book_diffs' own price field always matches an
-order's 'new'-event price for every later event on that oid (checked directly: zero mismatches
-across 543,949 updates and 34.66M removes on one real day), so price never needs re-tracking.
+order's 'new'-event price for every later event on that oid, so price never needs re-tracking.
 
-TWO REAL DATA CHARACTERISTICS THAT BROKE A NAIVE IMPLEMENTATION, both confirmed directly against
-raw data, not assumed:
+TWO REAL DATA CHARACTERISTICS THAT BREAK A NAIVE IMPLEMENTATION:
 
-1. Order-id reuse. The same oid gets reused for logically different orders within one day --
-   383,307 duplicate 'new' events for the same oid on one BTC day alone. A naive tracker
+1. Order-id reuse. The same oid gets reused for logically different orders within one day
+   (383,307 duplicate 'new' events for the same oid on one BTC day alone). A naive tracker
    silently overwrites its record of the previous instance when a reused oid's 'new' arrives
    again, permanently orphaning that instance's contribution to its price level. Fixed: a repeat
    'new' for an oid still marked open first closes out the stale instance (subtracts its size
    from its price level) before opening the new one.
 
 2. book_diffs occasionally does not report every price level a large trade consumed in one
-   sweep. Confirmed by direct trace: an order at a specific price received 12,474 real book_diffs
-   events throughout a day, all correctly processed, and then genuinely no further event for
-   hours, while real trades kept printing far below that price the entire time (485k trades that
-   day crossed at or below it). Hyperliquid's own docs say 'remove' covers both cancellation and
-   complete fill, so this isn't a general reliability problem (thousands of clean fill-driven
-   removes exist elsewhere) -- it's a rare gap, most plausible exactly when many price levels get
+   sweep -- confirmed by direct trace: an order at a specific price received thousands of real
+   book_diffs events throughout a day, all correctly processed, and then genuinely no further
+   event for hours, while real trades kept printing far below that price the entire time.
+   Hyperliquid's docs say 'remove' covers both cancellation and complete fill, so this isn't a
+   general reliability problem -- it's a rare gap, most plausible when many price levels get
    consumed near-instantly (e.g. a fast crash). No per-row logic fix addresses a genuinely
    missing event; the trades feed is used as a corrective signal instead: at every 30-second
    tick, before taking the snapshot, every real trade with a timestamp before that tick is

@@ -1,11 +1,9 @@
 """
 Single-fold pilot for the [I] (secondary, handcrafted) or [H] (primary, encoder) RL agent: train
 CalQL (CQL + Nakamoto et al. 2023's calibration fix, see cql_trainer.py's docstring) on one fold's
-train split, backtest on that same fold's test day(s), print results. This is NOT a tuned or
-final result -- it exists to confirm the mechanics (dataset construction, CalQL training, policy
-backtesting) work end-to-end before any hyperparameter search or full 11-fold run. Defaults to a small --n-steps rather than the config's full 100,000, since system load can
-make the full budget impractically slow (measured load average 203/128 cores on 2026-08-31 made
-even a 20-step smoke test take ~50s) -- check load before committing to the full budget.
+train split, backtest on that same fold's test day(s), print results. Defaults to a small
+--n-steps rather than the config's full 100,000; check system load before committing to the full
+budget on this shared machine.
 
 Usage (run from repo root, LD_LIBRARY_PATH required -- see cql_trainer.py's docstring):
     LD_LIBRARY_PATH="$CONDA_PREFIX/lib:$LD_LIBRARY_PATH" python3 src/research/rl/train_pilot.py \\
@@ -35,15 +33,9 @@ from src.research.rl.backtest_policy import run_policy_backtest
 MANIFEST = REPO / 'data' / 'processed' / 'rolling_fold_manifest.parquet'
 CHECKPOINT_DIR = REPO / 'experiments'
 
-# Same source of truth and CUDA-availability fallback as encoder/pretrain.py's DEVICE, rather than
-# a second, independent hardcoded default: this script previously defaulted --device to 'cpu'
-# unconditionally, silently ignoring configs/base.yaml's experiment.device: cuda. That meant every
-# CQL training run (including all 5 of the [I] pilot's fix-cycle runs) trained on CPU despite two
-# largely-idle GPUs sitting on the same machine -- confirmed via a direct CPU-vs-GPU timing test
-# (2026-09-07): ~0.6-1.1s/step on CPU vs ~0.06s/step on GPU (~10x), for a model this small (a
-# 4x64-unit MLP, batch size 256) using under 400MB of GPU memory. A CLI default is still exposed
-# (not just relying on the config) so a specific run can still force CPU without editing the
-# config, but the default now actually reflects the project's own stated device intent.
+# Same source of truth and CUDA-availability fallback as encoder/pretrain.py's DEVICE. A CLI
+# default is still exposed (not just relying on the config) so a specific run can force CPU
+# without editing the config.
 _CFG = yaml.safe_load(open(REPO / 'configs' / 'base.yaml'))
 DEFAULT_DEVICE = _CFG['experiment']['device'] if torch.cuda.is_available() else 'cpu'
 
@@ -63,12 +55,9 @@ def main():
                          'each trade is a full policy forward pass, ~500K trades/day otherwise)')
     p.add_argument('--device', default=DEFAULT_DEVICE)
     p.add_argument('--seed', type=int, default=42,
-                    help='fixes network init, minibatch order, and CUDA ops via d3rlpy.seed()/'
-                         'torch.manual_seed -- found 2026-09-15 that this was NOT previously '
-                         'seeded anywhere (only dataset episode sampling was), which let identical '
-                         'configs produce wildly different backtest outcomes (e.g. SOL final_'
-                         'inventory +18.0 vs +9,892.0 under an unchanged config) -- see '
-                         'REVISION_PLAN.md, 2026-09-15.')
+                    help='fixes network init, minibatch order, and CUDA ops -- without this, '
+                         'identical configs can produce very different backtest outcomes from '
+                         'run-to-run training variance alone.')
     args = p.parse_args()
 
     d3rlpy.seed(args.seed)

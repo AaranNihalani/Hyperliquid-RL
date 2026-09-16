@@ -13,7 +13,7 @@ terminal=True at the last tick of every episode, not per calendar day: `inventor
 via `.groupby(hour_block).cumsum()` in episode_construction_full.py, i.e. it hard-resets to zero
 at every hour boundary by construction. That is a genuine environment reset, not a wall-clock
 timeout on an otherwise-continuous process, so there is nothing correct for CQL to bootstrap
-through across it (decided 2026-08-30, see REVISION_PLAN.md).
+through across it.
 """
 
 from pathlib import Path
@@ -77,17 +77,14 @@ def build_mdp_dataset(fold_id: int, split: str, mode: str, max_files: int = 40, 
         for eid in keep_ids:
             ep = df[df['episode_id'] == eid].sort_values('tick_time').reset_index(drop=True)
             # reservation_offset/half_spread are NaN whenever the real candidate wasn't quoting
-            # both sides at a tick (Report 00 found only ~76% average two-sided coverage) OR their
-            # own quote was genuinely inverted (own_ask < own_bid, an async-staleness artifact,
-            # 2026-09-12 fix -- see episode_construction_full.py) -- there is no valid
-            # (reservation, half_spread>=0) action to learn from on either kind of tick, so both
-            # are dropped rather than treated as (state, NaN-action, reward) transitions. Only
-            # genuine, valid two-sided-quoting ticks count as decision points; the last surviving
-            # tick of each episode still gets terminal=True below. recent_vol (and the vol_regime
-            # tercile derived from it) also has real NaN gaps on some hours -- found in
-            # 2025-12-09_BTC_h06 (~1.5% of that hour's ticks) -- a narrow market-data gap (same
-            # family as Report 01's documented capture gaps), not an error introduced here;
-            # dropped for the same reason.
+            # both sides at a tick (Report 00 found only ~76% average two-sided coverage) or their
+            # own quote was genuinely inverted (own_ask < own_bid, an async-staleness artifact --
+            # see episode_construction_full.py) -- there is no valid (reservation, half_spread>=0)
+            # action to learn from on either kind of tick, so both are dropped. Only genuine,
+            # valid two-sided-quoting ticks count as decision points; the last surviving tick of
+            # each episode still gets terminal=True below. recent_vol (and the vol_regime tercile
+            # derived from it) also has real NaN gaps on some hours, a narrow market-data capture
+            # gap rather than an error introduced here; dropped for the same reason.
             ep = ep.dropna(subset=['reservation_offset', 'half_spread', 'recent_vol']).reset_index(drop=True)
             if len(ep) == 0:
                 continue
@@ -117,14 +114,8 @@ def build_mdp_dataset(fold_id: int, split: str, mode: str, max_files: int = 40, 
     rewards = np.concatenate(all_rew, axis=0)
     terminals = np.concatenate(all_term, axis=0)
 
-    # action_space passed explicitly rather than left to d3rlpy's auto-detection: originally
-    # needed because BTC's bid_offset/ask_offset (then raw dollars) were frequently exact
-    # whole-dollar values (a tick-size artifact at BTC's price scale), fooling d3rlpy's "are all
-    # actions integer-valued" heuristic into classifying this genuinely continuous 2-dim action
-    # space as discrete with an absurd cardinality (confirmed: it inferred action_size=3750 on a
-    # real fold's data before this fix). Actions are now in basis points of mid (2026-09-08, see
-    # episode_construction_full.py), which no longer lands on exact integers this way, but the
-    # explicit action_space is kept regardless -- still correct, and removes any dependence on
-    # this heuristic behaving itself under a different unit change in the future.
+    # action_space passed explicitly rather than left to d3rlpy's auto-detection: d3rlpy infers
+    # a discrete action space when all actions happen to be integer-valued, which can misfire at
+    # certain unit/price scales -- explicit is more robust regardless.
     return MDPDataset(observations=observations, actions=actions, rewards=rewards,
                        terminals=terminals, action_space=ActionSpace.CONTINUOUS, action_size=2)

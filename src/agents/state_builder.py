@@ -54,8 +54,8 @@ def build_primary_observations(df: pd.DataFrame, encoder, size_mean: float, size
     """Encoder-embedding ([H]) observation vector. df must be one (address, coin, date, hour)
     episode's rows, sorted by tick_time (as episode parquet files already are). `date`/`coin`
     identify which 1-second LOB snapshot to compute embeddings from (encoder_bridge.py raises
-    FileNotFoundError if none exists -- expected to always succeed now that all 19 RL
-    clean-universe days have coverage, confirmed 2026-08-30).
+    FileNotFoundError if none exists -- expected to always succeed, since all 19 RL
+    clean-universe days have coverage).
     Returns (len(df), 99) float32."""
     from src.agents.encoder_bridge import per_second_embeddings, broadcast_to_rl_ticks
     second_embeddings = per_second_embeddings(encoder, date, coin, size_mean, size_std, device=device)

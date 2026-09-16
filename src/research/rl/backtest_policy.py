@@ -52,19 +52,13 @@ def _load_market_features(date: str, coin: str) -> pd.DataFrame:
         raise FileNotFoundError(f"No episode files found for {coin} {date}")
     market = pd.concat(frames, ignore_index=True).sort_values('tick_time').reset_index(drop=True)
     # mid/recent_vol/recent_return/vol_regime all need a rolling window of prior ticks (or, for
-    # mid, a trade to have occurred yet), so the first ~60s of every trading day (before that
-    # window has any history to compute from) is NaN by construction -- true for every
-    # (date, coin), not a SOL-specific data gap. Training never sees this (rl_dataset.py drops
-    # NaN rows before building episodes), but the backtest starts exactly at the trading-day
-    # boundary and hits it every time. Left unhandled, a NaN observation produces a NaN policy
-    # action, and Python's max(0.0, float('nan')) silently returns 0.0 -- collapsing the quote to
-    # sit exactly at mid, identically, regardless of the actual trained policy (confirmed: this
-    # was the exact cause of two different, genuinely different checkpoints producing
-    # byte-identical SOL backtest results). Initially only recent_vol/recent_return were
-    # backward-filled here; vol_regime and mid were missed in that first pass and still produced
-    # NaN actions -- confirmed by inspecting raw policy.predict() output directly, not just NaN
-    # counts on the two columns fixed first. All four are backward-filled from the first valid
-    # value, matching the same warm-up-gap convention already used in encoder_bridge.py's
+    # mid, a trade to have occurred yet), so the first ~60s of every trading day is NaN by
+    # construction. Training never sees this (rl_dataset.py drops NaN rows before building
+    # episodes), but the backtest starts exactly at the trading-day boundary and hits it every
+    # time. Left unhandled, a NaN observation produces a NaN policy action, and Python's
+    # max(0.0, float('nan')) silently returns 0.0 -- collapsing the quote to sit exactly at mid
+    # regardless of the actual trained policy. All four columns are backward-filled from the
+    # first valid value, matching the warm-up-gap convention in encoder_bridge.py's
     # broadcast_to_rl_ticks.
     market[['mid', 'recent_vol', 'recent_return', 'vol_regime']] = market[
         ['mid', 'recent_vol', 'recent_return', 'vol_regime']].bfill()
@@ -182,18 +176,12 @@ def run_policy_backtest(policy, date: str, coin: str, mode: str, encoder=None,
         for j in range(i, end):
             action = actions[j - i]
             # Policy output is (reservation_offset, half_spread), both in basis points of mid
-            # (2026-09-12 fix, see episode_construction_full.py) -- replaced the old independent
-            # (bid_offset, ask_offset) parameterization after five reward-shaping attempts failed
-            # to stop a degenerate near-permanent-crossing exploit that formula could represent.
-            # bid = reservation - half_spread <= reservation + half_spread = ask is now an
-            # algebraic identity given half_spread >= 0, which the trained actor enforces structurally
-            # via its action scaler's minimum (fit to 0 on clean, non-negative training labels) --
-            # not via a runtime clip reinterpreting an otherwise-meaningful negative value, unlike
-            # the old (bid_offset, ask_offset) space where ~12% of real labels were genuinely
-            # negative and had to be handled carefully (see git history). half_spread is only
-            # floored here as a defensive guard against floating-point noise at the scaler's exact
-            # boundary, not because a negative value has any valid alternate meaning to preserve.
-            # Only a genuine NaN (see _load_market_features's docstring) is replaced with 0.0.
+            # (see episode_construction_full.py). bid = reservation - half_spread <=
+            # reservation + half_spread = ask is an algebraic identity given half_spread >= 0,
+            # enforced structurally via the actor's action scaler (fit to a minimum of 0 on
+            # clean, non-negative training labels). half_spread is floored here only as a
+            # defensive guard against floating-point noise at the scaler's exact boundary. A
+            # genuine NaN (see _load_market_features's docstring) is replaced with 0.0.
             resv_raw, hs_raw = float(action[0]), float(action[1])
             reservation_offset_bps = 0.0 if np.isnan(resv_raw) else resv_raw
             half_spread_bps = 0.0 if np.isnan(hs_raw) else max(0.0, hs_raw)
