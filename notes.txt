@@ -48,24 +48,53 @@ WHERE THIS LEAVES THE PROJECT
   now resolved unfavorably. Local copy is already updated with the real
   result and an honest concluding section.
 
-CARLO'S SUGGESTION (from his email)
--------------------------------------
-Restrict the action space / use a hierarchical setup: let the agent
-choose whether to quote at all, or one-sided, instead of always forcing
-a continuous two-sided quote. Paper: Wang, Ventre & Polukarov, "Robust
-Market Making: To Quote, or not To Quote" (ICAIF '23) -- saved in papers/.
-Their version was on simulated data, not real logs, so it doesn't solve
-our specific "learning from real logs" problem, but the idea itself
-(give the agent an explicit inventory-management lever, rather than
-hoping continuous price-skewing emerges from reward shaping alone) is a
-genuinely different mechanism than anything tried so far.
+CARLO'S SUGGESTION (from his email) -- ALSO TESTED OVERNIGHT, ALSO NEGATIVE
+------------------------------------------------------------------------------
+He suggested restricting the action space / a hierarchical setup: let the
+agent choose whether to quote at all, or one-sided, instead of always
+forcing a continuous two-sided quote. Paper he sent: Wang, Ventre &
+Polukarov, "Robust Market Making: To Quote, or not To Quote" (ICAIF '23)
+-- saved in papers/. NOTE: this is not Carlo's own paper, just one he
+recommended; their setup is simulated data, not real logs.
+
+Ran BOTH versions from that paper overnight (2-action: quote-both vs.
+refuse; 4-action: none/bid-only/ask-only/both), trained cleanly, no
+crashes. RESULT: both collapsed to always choosing "quote both sides" --
+0% engagement of any alternative, at every inventory level, in the real
+backtest, on all three coins. Identical numbers to the plain continuous
+approach. The extra lever didn't help either.
+
+THE DECISIVE CHECK: does inventory even correlate with quoting behavior in
+the REAL data?
+------------------------------------------------------------------------------
+Checked directly on 163.7 million real historical ticks: correlation
+between a real market maker's own inventory and whether they quoted both
+sides / one side / refused is essentially ZERO (-0.014, -0.0000006,
+-0.00012). Real market makers in this dataset do not appear to manage
+inventory through quoting behavior in any way we can detect -- not through
+price skew (the original finding), and not through quoting ratio either
+(tonight's finding).
+
+BOTTOM LINE
+-------------
+This is no longer "we haven't found the right lever yet." Every lever
+tried -- reward shaping (5 variants), a floor fix, continuous price skew,
+discrete quote/refuse, discrete 4-way quoting -- has failed, AND the
+underlying data itself shows no detectable inventory-quoting relationship
+to learn from in the first place. This now looks like a genuine, real
+limitation of what this specific dataset supports, not a bug or an
+algorithm choice still to be found.
 
 DECISION NEEDED FROM THIS CALL
 ---------------------------------
-1. Send Carlo the corrected result before/during the call, or discuss live?
-2. Is it worth spending ~6h x multiple seeds to properly test whether ANY
-   reward-shaping lever has a real (not just seed-luck) effect, or should
-   we pivot straight to trying the hierarchical/restricted action space
-   Carlo suggested?
-3. Given time constraints, does this become a disclosed limitation in the
-   final report rather than something to keep chasing?
+1. Send Carlo the full picture (including tonight's hierarchical result)
+   before the call, or walk through it live?
+2. Given the data-correlation result, is it worth spending more compute on
+   this specific problem at all, or should this become a disclosed,
+   well-evidenced limitation in the final report?
+3. If there's an appetite to keep going: the only untested idea left is a
+   supervised (behavioral-cloning) approach to imitate whatever real
+   quoting-ratio pattern exists, rather than RL's value-based approach --
+   but given the correlation is ~0, there may be nothing there to imitate
+   either. Worth Carlo's read on whether this is worth pursuing or if the
+   data limitation should just be written up as the finding.
