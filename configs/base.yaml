@@ -18,18 +18,15 @@ market_makers:
   min_active_days: 3       # activity floor: active_days
   min_quote_uptime: 0      # activity floor: must have rested a visible order at least once
                            # (quote_uptime > 0) -- excludes addresses that place orders but
-                           # never once quote passively, which cannot be market makers under
-                           # any definition regardless of order/trade volume
+                           # never quote passively, which cannot be market makers under any
+                           # definition regardless of order/trade volume
   two_sided_coverage_definition: conditional  # both_ns / any_ns (quoting time), not / window_ns
                            # (full calendar duration) -- isolates quoting *style* from quoting
-                           # *uptime*, already captured separately by the quote_uptime heuristic
+                           # *uptime*, already captured separately by quote_uptime
   candidate_percentile: 0.99  # top (1 - this) by mm_score = final high-quality candidate set;
-                           # the HDBSCAN quantile sweep (Report 00) shows a genuinely clean
-                           # elite-cluster/noise split only from here down to ~0.3%; even at this
-                           # tighter cut the candidate pool retains a decent sample (per-professor
-                           # feedback: ~169 candidates, ~600M orders, ~8.4M trades), so the
-                           # volume-tradeoff that originally motivated the looser 3% cut doesn't
-                           # actually hold
+                           # the HDBSCAN quantile sweep (Report 00) shows a clean elite-cluster/
+                           # noise split down to ~0.3%, and this cut still retains a workable
+                           # candidate pool (~169 candidates, ~600M orders, ~8.4M trades)
   weights:                # composite mm_score = weighted sum of percentile-ranked heuristics
     maker_ratio: 0.25
     two_sided_coverage: 0.25
@@ -43,274 +40,87 @@ market_makers:
     features: percentile_ranks  # clusters on the same normalized feature space as mm_score
 
 env:
-  tick_freq_s: 30          # NOTE: this key is shared by multiple subsystems for different
-                           # purposes -- the AS benchmark scripts (as_benchmark_pilot.py,
-                           # as_vs_real_mm_spread.py) genuinely use 30s here for their own
-                           # snapshot cadence and must stay untouched. episode_tick_ms below is
-                           # the RL episode's own dedicated resolution -- do not repurpose this
-                           # key for that, confirmed by checking every script that reads it
-                           # before almost changing this value and silently breaking the AS
-                           # benchmark's snapshot rate in the process.
-  episode_tick_ms: 70      # RL episode decision frequency in milliseconds: the conservative
-                           # (slower) end of the supervisor-suggested ~70ms-1s natural block-time
-                           # range, chosen over Report 00's own measured median block time
-                           # (~83-89ms) to stay at or above genuine block resolution. This is the
-                           # RL episode design's actual resolution (Report 02 Section 2).
-                           # episode_construction_full.py's
-                           # real runs have always passed --tick-ms 70 explicitly on the command
-                           # line; this is its default fallback so a bare run without that flag
-                           # matches the real design instead of silently reverting to 30s.
+  tick_freq_s: 30          # Shared by multiple subsystems for different purposes -- the AS
+                           # benchmark scripts use 30s for their own snapshot cadence.
+                           # episode_tick_ms below is the RL episode's own dedicated resolution;
+                           # the two are independent.
+  episode_tick_ms: 70      # RL episode decision frequency in milliseconds -- at or above genuine
+                           # block-time resolution (Report 00's measured median ~83-89ms), per
+                           # Report 02 Section 2's episode design. episode_construction_full.py
+                           # always passes --tick-ms 70 explicitly; this is its fallback default.
   inventory_penalty: 1.0e-4  # lambda for inventory risk (explicit decimal: bare "1e-4" parses as
                               # a YAML string, not a float, under PyYAML's safe_load)
   spread_penalty: 1.0e-3     # penalty for quoting too wide (same fix)
-  reward_dampening_eta: 0.99   # AMM-ORL's own reported experimental value (their eta, dampens
-                                # holding PnL: DP_t = HP_t - max(0, eta*HP_t)) -- not to be
-                                # confused with the AS benchmark's risk-aversion eta (Report 02
-                                # Section 8). Moved here from agent: (2026-09-10) -- this is a
-                                # reward-formula constant consumed by episode_construction_full.py,
-                                # not a CQL/agent hyperparameter; it was declared under agent: with
-                                # a fully-worked-out formula in its own comment but never actually
-                                # wired into the reward computation, a real discrepancy against
-                                # Report 02's description caught only once the reward formula was
-                                # checked line-by-line against the report's claims. Now genuinely
-                                # consumed -- see DP_t in episode_construction_full.py. To be tuned
-                                # on the validation folds, not assumed final (Report 02 Section 4).
-  open_close_weight: 1.0       # AMM-ORL's own reward (their Eq. 6, R_t = TP_t + DP_t + OCR_t +
-                                # IP_t + SP_t) does not actually give OCR a separate tunable
-                                # weight at all -- it is summed with implicit weight 1, not a
-                                # literature-cited hyperparameter value the way eta above is. Set
-                                # to 1.0 to match their formula exactly rather than inventing a
-                                # number. Moved here from agent: alongside reward_dampening_eta,
-                                # same reason (reward-formula constant, not an agent hyperparameter,
-                                # and previously declared but never actually wired in -- see that
-                                # comment for the full story). Now genuinely consumed -- see OCR_t
-                                # in episode_construction_full.py.
+  reward_dampening_eta: 0.99   # AMM-ORL's reported experimental value (their eta, dampens
+                                # holding PnL: DP_t = HP_t - max(0, eta*HP_t)) -- distinct from
+                                # the AS benchmark's own risk-aversion eta (Report 02 Section 8).
+                                # To be tuned on the validation folds, not assumed final.
+  open_close_weight: 1.0       # AMM-ORL's reward (Eq. 6) sums OCR with implicit weight 1, not a
+                                # separately cited hyperparameter -- set to 1.0 to match exactly.
   transaction_cost_bps: 1.5  # maker fee in basis points
 
 agent:
   algorithm: CQL           # CQL | TD3BC | BC | AWAC
   hidden_dims: [64, 64, 64, 64]  # matches CreditRL's validation-tuned network shape (Report 02
-                                 # Section 6.1); this project's own state design differs enough
-                                 # from CreditRL's that this should still be tuned on our own
-                                 # validation split once training is running, not assumed final
+                                 # Section 6.1); worth re-tuning on this project's own validation
+                                 # split, since the state design differs from CreditRL's
   learning_rate: 3.0e-4    # explicit decimal: bare "3e-4" parses as a YAML string under safe_load
   batch_size: 256
   gamma: 0.999             # matches CreditRL's validation-tuned value (Report 02 Section 6.1)
-  n_steps: 1              # TD steps
-  cql_alpha: 0.1          # CQL conservatism weight (d3rlpy's "conservative_weight"). Was 5.0,
-                          # CreditRL's value, never independently validated for this domain
-                          # (2026-09-10 fix). Root cause of the persistent critic divergence,
-                          # confirmed directly rather than assumed: with conservative_weight=5.0,
-                          # Q(s,a) was measured EXACTLY constant across a +/-20bps action sweep on
-                          # real states (2.936653 every time) -- the penalty had completely
-                          # flattened the critic's action-dependence. With it disabled entirely
-                          # (conservative_weight=0, a separate diagnostic), the same critic learned
-                          # a smooth, economically sensible relationship instead (Q decreasing as
-                          # quoted spread widens, matching the real spread_cost reward term) --
-                          # proving the action-dependent signal genuinely exists and is learnable,
-                          # it was just being overwhelmed. Checked why the reward has this
-                          # sensitivity at all given fills are extremely rare (0.001% of ticks,
-                          # confirmed on real data): trading_pnl (the only fill-gated term) is only
-                          # 0.21% of reward variance, but spread_cost -- a direct, dense, per-tick
-                          # function of the agent's own quoted spread, gated on nothing -- is 13.3%.
-                          # This is a documented CQL failure mode (Cal-QL, Nakamoto et al. 2023;
-                          # ACL-QL, 2024: a conservatism weight fixed too large for the domain
-                          # flattens the Q-function's ability to differentiate actions), but
-                          # specific to why CreditRL's own validated value doesn't transfer here:
-                          # in their domain (loan pricing) every action has an immediate outcome
-                          # (accept/reject), so the action-dependent reward signal is never at risk
-                          # of being drowned out by a large, action-independent component the way
-                          # this project's holding_pnl (86.7% of reward variance, driven by
-                          # exogenous price movement and past inventory, not the current quote) can
-                          # do here. Calibrated via a short (15,000-step) sweep over
-                          # conservative_weight in {0.1, 0.5, 1.0, 2.0}, checking both loss
-                          # magnitude and actual Q-vs-action shape at each: 0.1 was the only value
-                          # that stayed numerically bounded across the full sweep (critic_loss
-                          # 213 -> 483) while producing a clean, monotonic, sensible Q-vs-spread
-                          # relationship; every larger value reproduced the same divergence
-                          # pattern, arriving faster and more severely as the weight increased
-                          # (0.5: -21,509 by step 15k; 1.0: -2,396,487; 2.0: -42,338,228). Not yet
-                          # validated at full (100,000-step) scale -- the 15k-step sweep is a short
-                          # proxy, and every divergence seen in this project has been exponential,
-                          # so this could still diverge later in a longer run.
-  # Remaining settings below are d3rlpy-specific CQL knobs CreditRL also sets away from its
-  # library defaults (their Appendix B.1, Table 4) but this config didn't carry until [H]/[I]'s
-  # actual training code needed them -- adopted exactly, same "reuse CreditRL directly" logic
-  # already applied to every other CQL hyperparameter above.
+  n_steps: 1               # TD steps
+  cql_alpha: 0.1           # CQL conservatism weight (d3rlpy's "conservative_weight"). CreditRL's
+                           # own value (5.0) flattened this project's critic into near-total
+                           # action-independence -- a documented CQL failure mode (Cal-QL,
+                           # Nakamoto et al. 2023; ACL-QL, 2024) when the conservatism weight is
+                           # too large relative to how much of the reward is action-dependent.
+                           # Calibrated via a sweep over {0.1, 0.5, 1.0, 2.0}: 0.1 is the only
+                           # value that stays numerically bounded while producing a sensible,
+                           # monotonic Q-vs-spread relationship.
   n_critics: 2             # twin critics, as in the original SAC paper CQL is built on
-  activation: swish        # was an unset, implicit 'relu' (d3rlpy's own library default) through
-                           # the first 8 full runs. The 8th run's actor produced a fully
-                           # state-independent constant action even after fixing weight_decay
-                           # (previous section) and confirming the weights themselves were
-                           # healthy (abs_mean 0.06-0.10, not collapsed) -- inspecting the
-                           # encoder's own output directly (not just the final action) showed
-                           # every one of its 64 hidden units returned exactly 0.0 (mean, std, min,
-                           # max all 0.0) for all 3,000 genuinely different real observations
-                           # tried. This is dying ReLU: every unit's pre-activation went negative
-                           # for the whole input distribution, and since ReLU's gradient is
-                           # exactly zero there too, gradient descent can never revive a dead unit
-                           # -- once it happens, it's permanent for the rest of training. Applied
-                           # to both actor and critic encoders (they share this same architecture
-                           # spec): the critic's own Q-values looked suspiciously flat in an
-                           # earlier run too (attributed at the time to over-conservative fixed
-                           # alpha), consistent with the same mechanism possibly affecting it as
-                           # well, so there's no strong reason to fix only one network. `swish`
-                           # (x*sigmoid(x), d3rlpy's only non-ReLU option besides gelu/tanh) has a
-                           # small but genuinely non-zero gradient everywhere, including for
-                           # negative inputs, so a unit can't get permanently stuck at exactly
-                           # zero the way it can under plain ReLU -- the standard, well-documented
-                           # fix for this exact failure mode, not a re-guess at a hyperparameter.
+  activation: swish        # non-zero gradient everywhere (including negative inputs), unlike
+                           # ReLU -- avoids dying units that get permanently stuck outputting zero
   critic_dropout_rate: 0.2
-  actor_dropout_rate: 0   # was 0.2 (shared with the critic) through every run before 2026-09-13.
-                           # Root cause of a confirmed actor-collapse isolated to one output head
-                           # (reservation_offset): direct weight inspection showed its mu-head
-                           # weight row had an L2 norm ~40x smaller than half_spread's healthy row
-                           # (0.056 vs 2.263), meaning the actor's output for that dimension was
-                           # almost entirely bias-driven, ignoring state. reservation_offset's
-                           # effect on reward is indirect (mediated through holding_pnl, which is
-                           # dominated by exogenous price noise -- 86.7%+ of reward variance,
-                           # measured directly), so its true gradient is already weak; the critic
-                           # itself was also confirmed non-flat but NOT inventory-conditional in
-                           # the correct (mean-reverting) direction, and real historical data does
-                           # show the correct-sign relationship on average (mean corr(inventory,
-                           # reservation_offset) = -0.162 across real episodes) but weakly and
-                           # noisily (median -0.076, only 30.7% of episodes with |corr|>0.3) --
-                           # exactly the kind of already-weak, already-noisy signal that dropout's
-                           # added stochasticity makes disproportionately harder to learn from,
-                           # relative to half_spread's dense, clean spread_cost-driven gradient.
-                           # Dropped to 0 for the actor specifically -- kept unchanged for the
-                           # critic, which is not the network that collapsed -- the same
-                           # asymmetric-fix pattern already used for weight_decay above (this
-                           # project's earlier finding that the actor's much weaker, indirect
-                           # gradient than the critic's direct TD-regression signal makes it more
-                           # vulnerable to any regularizing force the critic tolerates fine).
-  action_scaler: min_max   # d3rlpy scaler name, applied to (bid_offset, ask_offset)
+  actor_dropout_rate: 0    # kept separate from the critic's: the actor's gradient is weaker and
+                           # more indirect (it maximizes the critic's own value estimate rather
+                           # than regressing a direct target), so it is more vulnerable to
+                           # dropout's added stochasticity on already-noisy signal dimensions.
+  action_scaler: min_max   # d3rlpy scaler name, applied to the action space
   scaler: min_max          # d3rlpy scaler name, applied to observations
   reward_scaler: min_max   # d3rlpy scaler name, applied to the reward column
   n_action_samples: 10     # actions sampled per state for the CQL log-sum-exp regularization term
-  alpha_threshold: 10      # Lagrangian dual threshold (tau) -- REINSTATED (2026-09-07) after the
-                           # fixed-alpha variant below was tried and failed differently: disabling
-                           # the dual and fixing alpha=1.0 for the whole run (2026-09-06/07) gave
-                           # the first numerically stable critic_loss curve ever seen, but the
-                           # critic had actually collapsed to a near-constant function of BOTH
-                           # state and action (Q(s,a) identical to 4 decimal places across 10 real
-                           # states and actions swept from -5 to +5) -- a textbook symptom of an
-                           # over-conservative, un-adapted penalty applied at full strength for the
-                           # entire run, documented independently as a known CQL failure mode by
-                           # Cal-QL (Nakamoto et al., 2023) and ACL-QL (2024): a fixed conservatism
-                           # weight that's too large for the domain flattens the Q-function's
-                           # ability to differentiate actions at all, rather than a fixed weight
-                           # being a safe, guess-free alternative.
-                           # Re-read the CQL paper's own appendix (Kumar et al., 2020, "Choice of
-                           # alpha") directly rather than re-guess: it states plainly that their
-                           # MAIN D4RL Gym MuJoCo results use the LAGRANGE variant with tau=10.0
-                           # (not a fixed alpha -- that claim in an earlier version of this comment
-                           # and of Report 02 was a misreading, corrected here), and that Lagrange
-                           # "outperforms the version with a fixed alpha on the gym-MuJoCo D4RL
-                           # benchmarks". Fixed alpha in that paper is used ONLY for Atari (discrete
-                           # actions, data-scarcity regime), not continuous control -- not our
-                           # domain. tau=10.0 is therefore not a re-guess: it is the paper's own
-                           # validated choice for exactly our kind of domain (continuous control),
-                           # independently corroborated by our own data -- BOTH the tau=0 run and
-                           # the original tau=10 run showed the raw OOD-vs-data Q gap naturally
-                           # settling around ~9.6-10.8 regardless of alpha's magnitude, i.e. two
-                           # different alpha regimes on our own critic/data pointed at the same
-                           # number the paper arrived at independently. Re-reading the original
-                           # tau=10 run's own trajectory (conservative_loss: -29.1 at step 10k ->
-                           # +0.008 at step 100k) shows alpha wasn't stuck collapsed -- it was still
-                           # converging toward this exact equilibrium when the 100k-step budget ran
-                           # out; ending near 0 was a mid-convergence snapshot, not a stable failure.
-  alpha_learning_rate: 1.0e-5  # dual RE-ENABLED (was 0). Set below d3rlpy's own default (1e-4),
-                           # slower than the original tau=10 run used, specifically to reduce the
-                           # early-training overshoot that dragged alpha down before the raw gap had
-                           # a chance to rise toward its natural ~10 floor (the critic starts
-                           # essentially undifferentiated at step 0, so the gap is artificially low
-                           # early on regardless of the true long-run equilibrium) -- gives the dual
-                           # more steps to react to the gap's true value rather than reacting hard
-                           # to its noisy early-training trajectory.
-  initial_alpha: 2.0       # raised from 1.0 (was the fixed-alpha run's constant value, no longer
-                           # applicable) to start closer to the expected equilibrium under tau=10,
-                           # shortening the distance -- and therefore the overshoot risk -- the
-                           # slowed-down dual above has to travel before stabilizing.
-  temp_learning_rate: 0    # disables SAC's entropy-temperature auto-tuning (d3rlpy's sac_impl.py:
-                           # `if temp_learning_rate > 0: create temp_optim else: None`, identical
-                           # mechanism to alpha_learning_rate above). The 2026-09-06/07 fixed-alpha
-                           # run was the first numerically stable one (critic_loss 9,454 -> 712,
-                           # monotonically decreasing) but its backtest was catastrophically broken
-                           # (BTC: 459,105 fills out of ~500K trades, final inventory 2,607 BTC) --
-                           # traced to the policy outputting a CONSTANT action regardless of state
-                           # or inventory (bid/ask offset identical, std ~1e-6, across every input
-                           # tried), which after max(0, action) clips to bid=ask=mid, so nearly
-                           # every real trade crosses one side. Root cause: `temp` (SAC's entropy
-                           # bonus weight, which is what keeps the actor exploring/differentiating
-                           # across states instead of collapsing to one fixed action) decayed
-                           # geometrically from 1.04 to 0.00047 over the run. Confirmed in
-                           # d3rlpy's sac_impl.py: temp is auto-tuned via the same kind of
-                           # Lagrangian dual as alpha, against a fixed target entropy of
-                           # -action_size (-2 here, the standard SAC default, Haarnoja et al. 2018)
-                           # -- our policy's entropy sat above that trivial target for the entire
-                           # run, so the dual had nothing to push back against and drove temp
-                           # toward 0 with no equilibrium, exactly the same failure shape as the
-                           # alpha explosion/collapse above. Every major SAC implementation (the
-                           # original paper's own Table 1, and e.g. stable-baselines3's `ent_coef`)
-                           # documents a fixed, non-auto-tuned temperature as the standard
-                           # alternative specifically for this kind of instability.
-  initial_temperature: 0.2 # fixed for the whole run once temp_learning_rate=0. 0.2 is the
-                           # original SAC paper's own commonly-cited fixed value for continuous
-                           # control (an alternative they report alongside auto-tuning, not a
-                           # number invented for this project), and also close to where our own
-                           # run's temp sat (0.27 at step 30k) before the pathological collapse
-                           # took hold -- the same "grounded in both the paper and our own run's
-                           # early trajectory" logic already used for initial_alpha above.
-  critic_weight_decay: 1.0e-4  # CreditRL's value (Appendix B.1), kept -- confirmed healthy
-                           # directly: inspecting the 7th run's saved critic weights showed normal
-                           # magnitudes (abs_mean 0.04-0.16, up to 8 in places), nothing collapsed.
-  actor_weight_decay: 0    # was 1.0e-4 (same as critic, CreditRL's shared value) through the first
-                           # 7 full runs -- reverted to d3rlpy's own library default (AdamFactory's
-                           # weight_decay defaults to 0; confirmed in its source) after inspecting
-                           # the 7th run's saved ACTOR weights and finding every layer collapsed to
-                           # near-zero magnitude (abs_mean 0.001-0.002, vs. the critic's 0.04-0.16
-                           # under the identical 1e-4 penalty) -- explains why the actor kept
-                           # outputting a fully state-independent constant action across two
-                           # different CQL alpha regimes (fixed alpha, and the reinstated Lagrangian
-                           # dual): neither alpha nor temp was ever the cause of that specific
-                           # symptom. The actor's gradient is indirect (maximize the critic's
-                           # estimate for whatever action it outputs), much weaker and noisier than
-                           # the critic's own direct TD-regression signal, so the identical 1e-4
-                           # penalty that leaves the critic's weights healthy was enough to win
-                           # outright against the actor's weaker counter-signal over 100k steps.
-                           # CreditRL's 1e-4 was never separately validated for the actor specifically
-                           # -- carried over as one shared value alongside the critic's, untested for
-                           # whether it transfers to a domain where the actor's signal may be weaker/
-                           # noisier than CreditRL's own credit-pricing setup.
-  critic_grad_clip_norm: 1.0  # d3rlpy's AdamFactory clip_grad_norm, previously unset (None). The
-                           # 10th run (this fix's predecessor) fixed a genuine bug in the
-                           # observation scaler (_robust_bounds's degenerate-IQR fallback gave
-                           # recent_return a scaler window ~1000x too narrow) -- but doing so
-                           # exposed a DIFFERENT, previously-hidden problem: the critic's weights
-                           # exploded within the very first 10,000 steps (abs_mean 1.0-3.1, vs. a
-                           # healthy run's 0.02-0.05), and critic_loss reached -4.5 billion.
-                           # Confirmed this wasn't caused by swish (comparing against the prior
-                           # run's step-10k/20k critic weights, still swish but with the OLD broken
-                           # scaler, which stayed healthy at 0.02-0.05) -- the scaler fix itself is
-                           # what exposed this: the old, technically-wrong tiny bounds were
-                           # accidentally crushing recent_return's real signal to ~1/1000th its true
-                           # magnitude before it reached the network, which incidentally kept the
-                           # critic's TD-bootstrap recursion (`Q(s,a) ~= r + gamma*Q(s',a')`, which
-                           # compounds any instability across training steps -- a classic, well-
-                           # documented deep-RL divergence mode traceable to DQN's original
-                           # stabilization tricks) numerically tame. Fixing the scaler correctly
-                           # removed that accidental protection. Gradient-norm clipping on the
-                           # critic optimizer is the standard, near-universal safeguard against
-                           # exactly this failure mode. Unlike the other fixes in this file, 1.0 is
-                           # NOT derived from this project's own measured data -- it's a commonly-
-                           # used default across published deep-RL implementations, adopted as a
-                           # reasonable starting point given no direct evidence yet pins down a
-                           # better value for this domain specifically.
+  alpha_threshold: 10      # Lagrangian dual threshold (tau). The CQL paper (Kumar et al. 2020)
+                           # uses this Lagrange variant with tau=10.0 for its main continuous-
+                           # control (D4RL Gym MuJoCo) results, reporting it outperforms a fixed
+                           # alpha there; fixed alpha in that paper is used only for Atari's
+                           # discrete-action, data-scarce regime, not our domain.
+  alpha_learning_rate: 1.0e-5  # below d3rlpy's own default (1e-4) to reduce early-training
+                           # overshoot: the critic starts undifferentiated, so the raw OOD-vs-data
+                           # Q gap is artificially low at step 0 regardless of its true long-run
+                           # equilibrium (empirically ~10 here).
+  initial_alpha: 2.0       # starts closer to that expected equilibrium, shortening the distance
+                           # the slowed-down dual above has to travel before stabilizing.
+  temp_learning_rate: 0    # disables SAC's entropy-temperature auto-tuning. Auto-tuning drove
+                           # temp to ~0 here (this policy's entropy stayed above the fixed target
+                           # entropy the whole run, so the dual had nothing to push back against),
+                           # collapsing the actor to a state-independent constant action. A fixed
+                           # temperature is the standard alternative for this failure mode
+                           # (Haarnoja et al. 2018; e.g. stable-baselines3's `ent_coef`).
+  initial_temperature: 0.2 # the original SAC paper's commonly-cited fixed value for continuous
+                           # control.
+  critic_weight_decay: 1.0e-4  # CreditRL's value (Appendix B.1); confirmed healthy for this
+                           # project's critic.
+  actor_weight_decay: 0    # reverted to d3rlpy's library default. CreditRL's shared 1e-4 (same
+                           # as the critic's) was never separately validated for the actor, whose
+                           # gradient is weaker and noisier than the critic's direct TD-regression
+                           # signal -- the identical penalty that the critic tolerates fine
+                           # collapsed the actor's weights to near-zero magnitude.
+  critic_grad_clip_norm: 1.0  # standard safeguard against critic weight/loss explosion during
+                           # TD-bootstrap training; not derived from this project's own data, a
+                           # commonly-used default adopted as a reasonable starting point.
   use_batch_norm: false
-  # NOT adopted from CreditRL: n_epochs=20 (this project uses training.n_steps=100_000 gradient
-  # steps instead, since the per-fold dataset is orders of magnitude larger than CreditRL's);
-  # q_func_factory='mean' (d3rlpy's own default already, nothing to override).
+  # Not adopted from CreditRL: n_epochs=20 (this project uses training.n_steps=100_000 gradient
+  # steps instead, since the per-fold dataset is orders of magnitude larger); q_func_factory=
+  # 'mean' is overridden below to a quantile-regression critic instead.
 
 training:
   n_steps: 100_000
@@ -322,49 +132,32 @@ encoder:
   # Section 4; Report 03 Section 2). Self-supervised task: predict short-horizon mid-price
   # movement direction from the current LOB window, no manual labels needed.
   lob_snapshots_dir: data/processed/lob_snapshots_highfreq
-  # training set extended with the 11 weekend/festival days outside the RL-relevant 19-day
-  # universe (Report 03 Section 2): these were never allocated to RL-train/test, so using them
-  # here doesn't touch that leakage boundary, and their real LOB data was otherwise sitting
-  # unused. val_days is left unchanged from the original 5-day corpus specifically, so this is a
-  # controlled comparison -- only the training set grows, the validation benchmark stays fixed.
   pretrain_days: ["2025-12-01", "2025-12-02", "2025-12-03", "2025-12-04",
                   "2025-12-06", "2025-12-07", "2025-12-13", "2025-12-14",
                   "2025-12-20", "2025-12-21", "2025-12-24", "2025-12-25",
                   "2025-12-27", "2025-12-28", "2025-12-30"]
-  val_days: ["2025-12-05"]        # chronologically latest day of the ORIGINAL 5-day corpus held
-                                   # out, not randomly sampled and not changed by the training-set
-                                   # extension above -- same principle used for every other split
-                                   # in this project, kept fixed here for a clean before/after
+                                   # Extended beyond the original 4 training days with weekend/
+                                   # festival days outside the RL-relevant 19-day universe (Report
+                                   # 03 Section 2) -- these were never allocated to RL-train/test,
+                                   # so this doesn't touch that leakage boundary.
+  val_days: ["2025-12-05"]        # Held out, unchanged by the training-set extension above, for
+                                   # a clean before/after comparison.
   threshold_reference_days: ["2025-12-01", "2025-12-02", "2025-12-03", "2025-12-04"]
-                                   # the ORIGINAL 4 training days, used only to fix the
-                                   # size-normalization scaler and the per-coin label threshold
-                                   # (alpha), regardless of how large pretrain_days grows: both
-                                   # depend on the training return distribution, so recomputing
-                                   # them from an expanded training set would silently change
-                                   # what "flat" means for the validation set too, confounding a
-                                   # data-volume comparison with a label-definition change
-  lob_snapshot_tick_ms: 1000        # matches lob_reconstruction_highfreq.py's output naming
-                                   # ({date}_{coin}_{tick_ms}ms.parquet); professor feedback:
-                                   # book_diffs supports arbitrary-precision reconstruction and
-                                   # block time is the natural resolution, so this replaces the
-                                   # original 30s snapshots (lob_snapshots_dir above) entirely
-  window_ticks: 28                 # 28 seconds at 1s resolution. Originally sized to Report 01's
-                                   # order-flow persistence horizon (10-14 min), but that is an
-                                   # aggregate order-flow autocorrelation statistic, not the right
-                                   # reference for a tick-level microstructure prediction task.
-                                   # Re-derived empirically instead (window_calibration.py):
-                                   # mid-price log-return ACF at 1s resolution shows a strong
-                                   # negative lag-1 autocorrelation (~-0.47, bid-ask bounce) on
-                                   # all 3 coins, decaying to insignificance by 3s (BTC/SOL) to 8s
-                                   # (ETH). 28s is generous relative to pure price-return memory,
-                                   # but reasonable given the encoder sees the full order-book
-                                   # state (10 levels bid/ask price+size), not just past prices --
-                                   # depth/imbalance can plausibly carry longer memory than price
-                                   # returns alone. Kept at 28 rather than shrunk further.
-  horizon_ticks: 5                 # 5 seconds forward. Sits right at the edge of where the same
-                                   # ACF check shows genuine short-term return predictability
-                                   # still exists (3-8s), so this is a well-justified horizon, not
-                                   # a leftover from the old 30s-tick design.
+                                   # The original 4 training days, used only to fix the size-
+                                   # normalization scaler and per-coin label threshold, so
+                                   # expanding pretrain_days doesn't silently redefine what
+                                   # "flat" means for the fixed validation set.
+  lob_snapshot_tick_ms: 1000       # Matches lob_reconstruction_highfreq.py's output naming.
+                                   # book_diffs supports arbitrary-precision reconstruction, and
+                                   # block time is the natural resolution here.
+  window_ticks: 28                 # 28 seconds at 1s resolution, set from the mid-price
+                                   # log-return ACF (window_calibration.py): a strong negative
+                                   # lag-1 autocorrelation (~-0.47, bid-ask bounce) on all three
+                                   # coins decays to insignificance by 3-8s. 28s is generous
+                                   # relative to pure price-return memory, justified since the
+                                   # encoder sees the full order-book state, not just past prices.
+  horizon_ticks: 5                 # 5 seconds forward, at the edge of where the same ACF check
+                                   # shows genuine short-term return predictability still exists.
   d_model: 64
   n_heads: 4
   n_attn_layers: 2

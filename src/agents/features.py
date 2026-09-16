@@ -14,6 +14,8 @@ file (episode_construction_full.py), so this needs no rebuild of the episode cor
 Run this file directly to sanity-check the encoding against real episode data.
 """
 
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 
@@ -39,7 +41,8 @@ def one_hot_calendar_features(df: pd.DataFrame) -> np.ndarray:
 
 
 if __name__ == '__main__':
-    df = pd.read_parquet('/home/aaran/Hyperliquid-RL/data/processed/episodes/2025-12-01_BTC_h06_70ms.parquet',
+    REPO = Path(__file__).resolve().parent.parent.parent
+    df = pd.read_parquet(REPO / 'data/processed/episodes/2025-12-01_BTC_h06_70ms.parquet',
                           columns=['hour', 'dow'])
     feats = one_hot_calendar_features(df)
     print(f"shape: {feats.shape}")
