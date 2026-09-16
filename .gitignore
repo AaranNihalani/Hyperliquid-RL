@@ -6,3 +6,10 @@ __pycache__/
 *.pyo
 reports/tex/*.pdf
 d3rlpy_logs/
+
+# Training checkpoints are large, numerous, and mostly reproducible by re-running the pipeline
+# (see PLAN.md/README.md) -- only the final pretrained encoder is versioned, since it's a direct
+# dependency of the primary agent's code path.
+experiments/*
+!experiments/20260829_141510_lob_encoder_pretrain/
+!experiments/20260829_141510_lob_encoder_pretrain/**
