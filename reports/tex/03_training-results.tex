@@ -230,4 +230,64 @@ This settles the question the investigation has circled throughout this section:
 
 This is the strongest evidence gathered in this investigation for treating the secondary agent's inventory-management shortfall as a genuine, disclosable limitation of what this project's real demonstration data supports, rather than an unresolved bug or an algorithm choice still to be found. What has not been tried is a supervised (behavioural-cloning) approach to whatever quoting-ratio pattern might exist independent of an RL value function -- but given the correlation result above, there may be no pattern there to imitate either.
 
+\subsection{A pooling artifact: the signal reappears once spoofers are filtered out}
+\label{sec:spoofer-filter}
+
+The null result above pools every market-maker candidate together. Two considerations argue against taking that pooled null at face value. First, Pearson correlation only detects linear, monotonic relationships; a policy that only skews once inventory crosses some threshold, or that skews with diminishing sensitivity at extremes, can have a correlation near zero while still containing a real, exploitable relationship. Second, and more fundamentally: this dataset's ``market-maker candidates'' are identified from order-flow statistics alone (Report~00), which cannot distinguish a genuine market maker managing inventory from a participant repeatedly placing and cancelling orders to jump the queue for priority at the best price (spoofing) without ever intending genuine two-sided risk-bearing. Pooling both groups together can wash out a real signal in the genuine subgroup into an apparent null result for the pool as a whole.
+
+Both issues are addressed with the same fix: replace the single pooled correlation with a binned diagnostic (mean \texttt{reservation\_offset} against real inventory, bucketed into deciles of each episode's own inventory percentile rank, so different candidates' and coins' wildly different position-size scales do not need reconciling), computed separately for candidate subgroups split by two proxies for genuineness: \texttt{median\_lifetime\_ms} (an order that survives longer before being cancelled is less consistent with pure queue-jumping) and total realised profitability (rank-based tercile, not a sign split, since only 1 of 164 candidates is net profitable in absolute terms across its own episodes -- most participants identified this way lose money overall, which is itself informative about how noisy the candidate pool is). The full implementation is \texttt{src/research/market\_makers/spoofer\_profitability\_check.py}; results are computed incrementally per bin over the full fold-5 training corpus (163.7 million ticks) rather than holding it in memory at once.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{lrrr}
+\toprule
+Split & Candidates & Mean \texttt{reservation\_offset}, low decile & high decile (bps) \\
+\midrule
+All candidates pooled (baseline) & 164 & $-5.98$ & $-11.59$ \\
+Short lifetime (spoofer-like) tercile & 55 & $-23.22$ & $-26.47$ \\
+Long lifetime tercile & 55 & $+0.59$ & $-12.18$ \\
+Bottom profitability tercile & 55 & $-8.98$ & $-9.45$ \\
+Top profitability tercile & 55 & $-7.77$ & $-20.95$ \\
+\textbf{Top profit \emph{and} long lifetime} & \textbf{39} & $\mathbf{+2.71}$ & $\mathbf{-14.73}$ \\
+\bottomrule
+\end{tabular}
+\caption{Mean signed \texttt{reservation\_offset} (positive = quoting to buy more, i.e. skewed toward reducing a short position) in the lowest vs.\ highest real-inventory percentile decile, by candidate subgroup, fold 5 training split.}
+\label{tab:spoofer-filter}
+\end{table}
+
+The pattern in Table~\ref{tab:spoofer-filter} is unambiguous. The short-lifetime (spoofer-like) group shows almost no movement across the inventory range (a 3.2\,bps swing, both deciles strongly negative) -- consistent with participants who are not managing risk via price skew at all. The pooled baseline shows a modest swing (5.6\,bps) with no sign change. Restricting to the 39 candidates who are \emph{both} in the top profitability tercile \emph{and} the long-lifetime tercile -- the subgroup with the strongest prior for being genuine, risk-managing market makers rather than queue-jumpers or noise -- shows \texttt{reservation\_offset} moving from $+2.71$\,bps when short to $-14.73$\,bps when long: a genuine sign flip, in the theoretically correct direction (skewing to buy when short, sell when long), a 17.4\,bps swing across the inventory range.
+
+This revises, rather than overturns, the conclusion of Section~\ref{sec:data-check}: the pooled null result is real and reproducible, but it reflects the composition of the candidate pool, not the absence of an inventory-management signal in the data. A learnable relationship between inventory and price skew does exist in this dataset -- it is present only in a genuine-market-maker subgroup that the order-flow-only candidate identification in Report~00 does not separate out on its own. The direct implication, not yet tested, is that retraining the secondary agent \texttt{[I]} on this curated $\sim$39-candidate subset (rather than the full unfiltered pool used in every result above) is the most direct test yet of whether a learnable inventory-conditional policy exists for this task; see the report's forward plan.
+
+\subsection{Spread microstructure: a floor, not a continuum, on both sides}
+\label{sec:spread-microstructure}
+
+A second, related question motivated by the professor's steer: if the market's own spread is pinned near its minimum tick most of the time, that mechanically limits how much genuine variation there is for \texttt{half\_spread} to encode, independent of any modelling choice. This is checked directly (\texttt{src/research/market\_makers/spread\_microstructure.py}), for both the market's own best bid/ask spread (from the 1-second LOB reconstruction, 10 days per coin) and real candidates' own quoted spread ($2\times$\texttt{half\_spread}, from 30 fold-5 training files per coin) -- ticks with a crossed market (\texttt{ask\_px\_0} $\le$ \texttt{bid\_px\_0}, an async-staleness artifact between the book's two sides, the same class of issue documented for candidates' own quotes in \texttt{rl\_dataset.py}) are dropped before computing statistics, not clipped.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{lrrr}
+\toprule
+& BTC & ETH & SOL \\
+\midrule
+Market: \% ticks at minimum observed spread & 24.1\% & 22.6\% & 24.8\% \\
+Market: \% ticks with a crossed book (dropped) & 0.002\% & 8.1\% & 28.8\% \\
+Candidate: \% ticks at their own minimum quoted spread & 76.1\% & 51.2\% & 46.9\% \\
+\bottomrule
+\end{tabular}
+\caption{Spread-pinning statistics by coin, fold 5 training split (candidates) / 10-day pooled sample (market).}
+\label{tab:spread-microstructure}
+\end{table}
+
+Figure~\ref{fig:spread-microstructure} shows both distributions in full (independent $x$-ranges per row, since candidates often quote well away from the best price and the two series do not share a scale). Both the market's own spread and, more strongly, candidates' own quoted spread are dominated by a sharp spike at a floor value with a long, thin right tail -- not a smooth, continuously-varying quantity. The market itself sits at its observed minimum spread roughly a quarter of the time on every coin, consistent with a queue that is usually ready to refill the best price immediately after it is taken. Real candidates are pinned at their own floor even more often (76\% of ticks for BTC), which limits how much genuine \texttt{half\_spread} variation the underlying real demonstrations contain for a learned policy to imitate, independent of the RL algorithm or architecture used on top of it. SOL's high crossed-book fraction (28.8\%, vs. 8.1\% for ETH and effectively 0\% for BTC) is itself worth flagging as a market-data-quality caveat for SOL-specific results elsewhere in this project, though it does not affect the interpretation of the retained (uncrossed) ticks reported here.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\textwidth]{../../figures/order_flow/01_spread_microstructure.png}
+\caption{Market best bid/ask spread (top row) vs. real candidates' own quoted spread, $2\times$\texttt{half\_spread} (bottom row), by coin. Each row uses its own $x$-range.}
+\label{fig:spread-microstructure}
+\end{figure}
+
 \end{document}

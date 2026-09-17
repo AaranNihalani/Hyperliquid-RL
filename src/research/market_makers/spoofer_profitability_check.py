@@ -207,6 +207,15 @@ def main():
     out_df.to_csv(args.out, index=False)
     log(f"per-split, per-bin results written to {args.out}")
 
+    # Persist the per-candidate tercile labels too, so a downstream RL training run can filter
+    # to the curated top-profit/long-lifetime subgroup without recomputing profit from scratch
+    # (the CANDIDATE_LABELS_PATH default lines up with what train_pilot.py's --candidate-filter
+    # flag reads).
+    labels_out = Path(args.out).parent / 'market_maker_candidate_labels.csv'
+    candidates[['address', 'coin', 'median_lifetime_ms', 'profit',
+                'lifetime_tercile', 'profit_tercile']].to_csv(labels_out, index=False)
+    log(f"per-candidate tercile labels written to {labels_out}")
+
 
 if __name__ == '__main__':
     main()

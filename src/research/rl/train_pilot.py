@@ -58,6 +58,11 @@ def main():
                     help='fixes network init, minibatch order, and CUDA ops -- without this, '
                          'identical configs can produce very different backtest outcomes from '
                          'run-to-run training variance alone.')
+    p.add_argument('--candidate-filter', choices=['none', 'top_profit_long_lifetime'], default='none',
+                    help="'top_profit_long_lifetime' restricts training to the curated subgroup "
+                         "found in spoofer_profitability_check.py to show a real inventory-skew "
+                         "signal (top profitability tercile AND long median-order-lifetime tercile "
+                         "-- reads data/processed/market_maker_candidate_labels.csv).")
     args = p.parse_args()
 
     d3rlpy.seed(args.seed)
@@ -72,9 +77,20 @@ def main():
         get_size_scaler = gss
         log(f"encoder loaded from {ckpt}")
 
-    log(f"building train dataset (fold {args.fold}, {args.agent}, max_files={args.max_files})")
+    candidate_keys = None
+    if args.candidate_filter == 'top_profit_long_lifetime':
+        labels_path = REPO / 'data' / 'processed' / 'market_maker_candidate_labels.csv'
+        labels = pd.read_csv(labels_path)
+        curated = labels[(labels['profit_tercile'] == 'top') & (labels['lifetime_tercile'] == 'long')]
+        candidate_keys = set(zip(curated['address'], curated['coin']))
+        log(f"candidate filter 'top_profit_long_lifetime': {len(candidate_keys)} candidates "
+            f"(from {labels_path})")
+
+    log(f"building train dataset (fold {args.fold}, {args.agent}, max_files={args.max_files}, "
+        f"candidate_filter={args.candidate_filter})")
     train_ds = build_mdp_dataset(args.fold, 'train', args.agent, max_files=args.max_files,
-                                  encoder=encoder, get_size_scaler=get_size_scaler, device=args.device)
+                                  encoder=encoder, get_size_scaler=get_size_scaler, device=args.device,
+                                  candidate_keys=candidate_keys)
     log(f"train dataset: {train_ds.transition_count:,} transitions across "
         f"{len(train_ds.episodes)} episodes, obs dim {train_ds.episodes[0].observations.shape[1]}")
 

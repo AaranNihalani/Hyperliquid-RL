@@ -46,7 +46,8 @@ def _sample_episode_files(fold_id: int, split: str, max_episodes: int, seed: int
 
 
 def build_mdp_dataset(fold_id: int, split: str, mode: str, max_files: int = 40, seed: int = 42,
-                       encoder=None, get_size_scaler=None, device: str = 'cpu') -> MDPDataset:
+                       encoder=None, get_size_scaler=None, device: str = 'cpu',
+                       candidate_keys: set = None, max_candidates_per_file: int = 8) -> MDPDataset:
     """mode: 'primary' (needs encoder + get_size_scaler, a callable coin -> (mean, std), from
     src.agents.encoder_bridge.get_size_scaler) or 'secondary' (handcrafted features only).
 
@@ -54,7 +55,13 @@ def build_mdp_dataset(fold_id: int, split: str, mode: str, max_files: int = 40, 
     cap, since files vary in candidate count; sized so max_files=40 keeps a pilot run in the
     low-single-digit-millions of transitions (40 files x ~59 candidates/file x 51,428 ticks would
     be far too large -- see the loop below, which further subsamples CANDIDATES within each file
-    for exactly this reason)."""
+    for exactly this reason).
+
+    candidate_keys: optional set of (address, coin) tuples. When given, only episodes belonging
+    to these candidates are kept (per-file random subsampling still applies on top, at
+    max_candidates_per_file) -- used to restrict training to the curated top-profit/long-lifetime
+    subgroup identified in src/research/market_makers/spoofer_profitability_check.py, rather than
+    the full unfiltered candidate pool."""
     if mode not in ('primary', 'secondary'):
         raise ValueError(f"mode must be 'primary' or 'secondary', got {mode!r}")
     if mode == 'primary' and (encoder is None or get_size_scaler is None):
@@ -68,11 +75,19 @@ def build_mdp_dataset(fold_id: int, split: str, mode: str, max_files: int = 40, 
 
     for _, row in files.iterrows():
         df = pd.read_parquet(row['file_path'])
+        coin = row['coin']
+        if candidate_keys is not None:
+            keep_addrs = {addr for addr, c in candidate_keys if c == coin}
+            df = df[df['address'].isin(keep_addrs)]
+            if df.empty:
+                continue
         episode_ids = df['episode_id'].unique()
         # Cap candidates per file too (a single busy hour can have 60+ addresses; keeping all of
         # them from every sampled file would still blow past a reasonable pilot-run budget) --
-        # keep at most 8 per file, randomly, consistent with the same subsampling philosophy.
-        keep_ids = rng.choice(episode_ids, size=min(8, len(episode_ids)), replace=False)
+        # keep at most max_candidates_per_file per file, randomly, consistent with the same
+        # subsampling philosophy.
+        keep_ids = rng.choice(episode_ids, size=min(max_candidates_per_file, len(episode_ids)),
+                               replace=False)
 
         for eid in keep_ids:
             ep = df[df['episode_id'] == eid].sort_values('tick_time').reset_index(drop=True)
