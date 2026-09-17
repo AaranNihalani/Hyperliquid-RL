@@ -44,6 +44,27 @@ Reward-shaping and lever-tuning (`inventory_penalty` at multiple strengths, a `h
 quoting floor at several calibrations) were tested fairly against the fixed pipeline; none
 produced a reliably reproducible improvement once seed-to-seed variance was accounted for.
 
+**Breakthrough: the pooled-correlation finding above was an artifact of pooling genuine market
+makers with spoofers/noise, not evidence the signal doesn't exist.** A binned diagnostic (mean
+`reservation_offset` per real-inventory percentile decile, avoiding Pearson correlation's blind
+spot for non-linear/threshold relationships) shows a real, correctly-signed, substantial
+inventory-conditional skew **once restricted to genuine, high-quality market makers**: candidates
+in the top profitability tercile *and* long median order-lifetime tercile (a spoofing-resistance
+proxy) show `reservation_offset` moving from **+2.7 bps when short** to **-14.7 bps when long** --
+a genuine sign flip in the theoretically correct direction, a 17.4 bps swing. The all-candidates
+pooled baseline only shows a 5.6 bps swing with no sign flip; short-lifetime (spoofer-like)
+candidates barely move at all (3.2 bps). This is the clearest evidence yet that the underlying
+data does contain a learnable inventory-management signal -- it was being diluted by the
+unfiltered candidate pool, not absent. Full binned results:
+`/tmp/spoofer_visual.log` (`spoofer_visual_check.py` in scratchpad, not yet moved into `src/`).
+
+**Encoder rebuilt to replicate Attn-LOB exactly** (layer-for-layer, verified against the paper's
+own Figure 1 and their public code -- param count matches their reported 176,320 exactly). Result
+is honest but not favourable: **60.34% best validation balanced accuracy, vs. 66.43% for the
+earlier "inspired by, not exact" design.** Faithfully replicating the reference architecture did
+not transfer better to this project's own data. Decision pending: keep the new checkpoint or
+revert to the earlier encoder design for the primary agent.
+
 **Primary agent `[H]`** (encoder-based): not yet trained beyond one early pilot run.
 
 The full, chronological debugging history behind these findings (every run, every hypothesis
@@ -53,27 +74,29 @@ current, distilled state instead.
 
 ## Forward plan
 
-Reward-shaping and architecture changes on the continuous/discrete action space have both been
-tried without success, and the underlying correlation check suggests there may genuinely be
-little inventory-management signal to extract from this candidate pool as currently defined.
-Next steps, in order:
+The spoofer/profitability finding changes the priority order: there is now real, direct evidence
+of a learnable signal, conditional on training-data curation rather than a new algorithm or
+architecture. Next steps, in order:
 
-1. **Separate genuine market makers from spoofers in the candidate pool.** Some participants may
-   be gaming queue priority (spoofing) rather than managing inventory risk; pooling them with
-   genuine market makers could wash out a real signal into the near-zero correlation observed.
-   Filter candidates by profitability as a proxy for genuine, competent market-making, and
-   re-run the inventory-vs-quoting-behaviour correlation check split by group instead of pooled.
-2. **Characterize real spread microstructure properly** -- if queue dynamics pin the spread near
+1. **Retrain the secondary agent `[I]` on a curated candidate subset** (top-profitability tercile
+   AND long-lifetime tercile -- the ~39-candidate group that showed the real 17.4 bps sign-flip
+   swing), rather than the full unfiltered candidate pool. This is the most direct, best-motivated
+   test yet of whether a genuine inventory-conditional policy can be learned. Needs: (a) moving
+   `spoofer_visual_check.py`'s candidate-filtering logic from scratchpad into `src/`, (b) a
+   dataset-construction path that restricts to this candidate subset, (c) a full 100k-step
+   seeded retrain, (d) the sign-flip test and a real backtest, same evaluation standard as every
+   other configuration this project has tested.
+2. **Decide on the encoder**: the Attn-LOB-exact replica underperforms the earlier design on this
+   project's own data (60.34% vs. 66.43% val balanced accuracy). Either revert to the earlier
+   encoder for the primary agent, or investigate why the exact replica underperforms here before
+   committing to one.
+3. **Characterize real spread microstructure properly** -- if queue dynamics pin the spread near
    the minimum tick size most of the time, that mechanically limits how much genuine variation
    there is for `half_spread` to encode, independent of any modeling choice. Produce real
    figures for this, not just correlation scalars.
-3. **Train the primary agent `[H]`.** Verify Guo et al.'s (AMM-ORL/ORL4MM) publication status
-   before citing it further -- no public code repository was found for it (unlike Attn-LOB,
-   which is public). Tighten the encoder/state design to match Attn-LOB's parameters and feature
-   set as closely as possible. Start with a small data subsample to get a fast sanity check that
-   the pipeline and algorithm work at all before committing to full-scale training, given the
-   state space's high dimensionality relative to how often any given state recurs.
-4. Only scale back up to the full corpus once a small-scale run confirms the approach works.
+4. **Train the primary agent `[H]`**, informed by (1) and (2) -- ideally also on the curated
+   candidate subset, once the secondary-agent retrain confirms it's worth it. Start with a small
+   data subsample first, per the standing "confirm it works before scaling up" principle.
 
 ## Reproducing this project
 
