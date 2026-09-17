@@ -84,11 +84,29 @@ architecture. Next steps, in order:
 
 1. **Retrain the secondary agent `[I]` on a curated candidate subset** (top-profitability tercile
    AND long-lifetime tercile -- the ~39-candidate group that showed the real 17.4 bps sign-flip
-   swing), rather than the full unfiltered candidate pool. In progress (`src/research/rl/train_pilot.py
-   --candidate-filter top_profit_long_lifetime`, full 100k-step seeded run) -- see run log for
-   status. The training curve is showing a possible instability (critic/actor loss climbing
-   sharply epoch-over-epoch on this smaller, more concentrated dataset) that needs checking once
-   the run completes, before the sign-flip test and backtest.
+   swing), rather than the full unfiltered candidate pool. **Full 100k-step run complete; result
+   is a clean, decisive negative -- not a training-instability bug.**
+
+   The critic-loss climb-then-plateau shape seen during training (163 -> 7,938 over 10 epochs)
+   initially looked like divergence, but git history (the `conservative_weight` calibration
+   sweeps that validated `0.1` on the corrected reward) already established this exact
+   accelerate-then-decelerate shape as expected TD-bootstrap convergence for this reward/CQL
+   setup, not a new instability -- re-raising `conservative_weight` to {0.5, 1.0} in a fresh
+   4-point sweep (`src/research/rl/train_pilot.py --critic-lr --conservative-weight`) reproduced
+   the already-known failure signature (sign inversion, erratic actions above ~0.2) rather than
+   revealing anything new; `0.1` remains correctly calibrated.
+
+   The real question -- whether the trained policy actually learned the known-to-exist
+   inventory-conditional signal -- needed the proper per-episode-percentile sign-flip test
+   (`src/research/rl/sign_flip_check.py`, formalized from this project's own established
+   methodology), not the crude final-backtest-inventory number used earlier. Result: **the
+   trained policy shows essentially no inventory-conditioning** -- predicted `reservation_offset`
+   moves only from -55.6bps (short decile) to -59.2bps (long decile), a 3.6bps swing with no sign
+   flip and the wrong direction if anything, against the real data's own 17.4bps swing with a
+   correct sign flip for this exact same 39-candidate subset (Section 3.8, Report 03). **The
+   curated-subset retrain, as executed, failed to learn the signal that measurably exists in its
+   own training data.** This is a genuine negative result on the "curation alone fixes it"
+   hypothesis, not a bug to fix and rerun.
 2. ~~Decide on the encoder~~ **Done**: root-caused to an input-normalization mismatch, not an
    architectural one. The exact Attn-LOB replica retrained with Attn-LOB's own z-score/max-norm
    scheme reaches 67.20% val balanced accuracy, beating both the mismatched-normalization replica
