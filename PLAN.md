@@ -59,11 +59,15 @@ unfiltered candidate pool, not absent. Full binned results:
 `/tmp/spoofer_visual.log` (`spoofer_visual_check.py` in scratchpad, not yet moved into `src/`).
 
 **Encoder rebuilt to replicate Attn-LOB exactly** (layer-for-layer, verified against the paper's
-own Figure 1 and their public code -- param count matches their reported 176,320 exactly). Result
-is honest but not favourable: **60.34% best validation balanced accuracy, vs. 66.43% for the
-earlier "inspired by, not exact" design.** Faithfully replicating the reference architecture did
-not transfer better to this project's own data. Decision pending: keep the new checkpoint or
-revert to the earlier encoder design for the primary agent.
+own Figure 1 and their public code -- param count matches their reported 176,320 exactly). First
+result was honest but not favourable: 60.34% best validation balanced accuracy, vs. 66.43% for
+the earlier "inspired by, not exact" design. Root-caused and **resolved**: the exact replica was
+being fed this project's own fractional-offset/log1p input normalization rather than Attn-LOB's
+own z-score-price/max-norm-volume scheme (their Section III-B2). Retraining with the paper's own
+normalization scheme, everything else held fixed, reaches **67.20% best validation balanced
+accuracy** -- beating both the mismatched-normalization replica *and* the original design.
+**Decision made: the exact Attn-LOB replica, trained with Attn-LOB's own normalization, is the
+encoder carried forward to the primary agent.**
 
 **Primary agent `[H]`** (encoder-based): not yet trained beyond one early pilot run.
 
@@ -80,23 +84,28 @@ architecture. Next steps, in order:
 
 1. **Retrain the secondary agent `[I]` on a curated candidate subset** (top-profitability tercile
    AND long-lifetime tercile -- the ~39-candidate group that showed the real 17.4 bps sign-flip
-   swing), rather than the full unfiltered candidate pool. This is the most direct, best-motivated
-   test yet of whether a genuine inventory-conditional policy can be learned. Needs: (a) moving
-   `spoofer_visual_check.py`'s candidate-filtering logic from scratchpad into `src/`, (b) a
-   dataset-construction path that restricts to this candidate subset, (c) a full 100k-step
-   seeded retrain, (d) the sign-flip test and a real backtest, same evaluation standard as every
-   other configuration this project has tested.
-2. **Decide on the encoder**: the Attn-LOB-exact replica underperforms the earlier design on this
-   project's own data (60.34% vs. 66.43% val balanced accuracy). Either revert to the earlier
-   encoder for the primary agent, or investigate why the exact replica underperforms here before
-   committing to one.
-3. **Characterize real spread microstructure properly** -- if queue dynamics pin the spread near
-   the minimum tick size most of the time, that mechanically limits how much genuine variation
-   there is for `half_spread` to encode, independent of any modeling choice. Produce real
-   figures for this, not just correlation scalars.
-4. **Train the primary agent `[H]`**, informed by (1) and (2) -- ideally also on the curated
-   candidate subset, once the secondary-agent retrain confirms it's worth it. Start with a small
-   data subsample first, per the standing "confirm it works before scaling up" principle.
+   swing), rather than the full unfiltered candidate pool. In progress (`src/research/rl/train_pilot.py
+   --candidate-filter top_profit_long_lifetime`, full 100k-step seeded run) -- see run log for
+   status. The training curve is showing a possible instability (critic/actor loss climbing
+   sharply epoch-over-epoch on this smaller, more concentrated dataset) that needs checking once
+   the run completes, before the sign-flip test and backtest.
+2. ~~Decide on the encoder~~ **Done**: root-caused to an input-normalization mismatch, not an
+   architectural one. The exact Attn-LOB replica retrained with Attn-LOB's own z-score/max-norm
+   scheme reaches 67.20% val balanced accuracy, beating both the mismatched-normalization replica
+   (60.34%) and the original design (66.43%). This encoder is now the one carried forward to
+   `[H]`.
+3. **Characterize real spread microstructure properly**: **done**
+   (`src/research/market_makers/spread_microstructure.py`, Report 03 Sec. 2.2). Both the market's
+   own best bid/ask spread and, more strongly, real candidates' own quoted spread are dominated
+   by a floor value with a long thin tail, not a smooth continuum -- market pinned at its minimum
+   ~23-25% of ticks on every coin, candidates pinned at their own floor 47-76% of ticks. This
+   mechanically limits how much `half_spread` variation is available to learn from, independent
+   of algorithm or architecture. Also surfaced a data-quality caveat: SOL shows a 28.8% crossed-
+   book rate (vs. 8.1% ETH, ~0% BTC) worth flagging for any SOL-specific result elsewhere.
+4. **Train the primary agent `[H]`**, using the resolved encoder from (2), informed by (1) once
+   it completes -- ideally also on the curated candidate subset, once the secondary-agent retrain
+   confirms it's worth it. Start with a small data subsample first, per the standing "confirm it
+   works before scaling up" principle.
 
 ## Reproducing this project
 
