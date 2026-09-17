@@ -63,15 +63,21 @@ def load_encoder(checkpoint_path, device='cpu'):
 
 
 def get_size_scaler(coin):
-    """Recomputes the exact size-normalization scaler used at training time, deterministically,
+    """Recomputes the exact input-normalization scaler used at training time, deterministically,
     from the fixed threshold_reference_days -- not saved alongside the checkpoint, so this must
-    be recomputed identically rather than guessed or re-fit on new data."""
+    be recomputed identically rather than guessed or re-fit on new data. Returns a 3-tuple
+    (mean, std, size_max) matching pretrain.py's NORM_SCHEME-dependent size_scaler_stats: under
+    the default 'paper_zscore_maxnorm' scheme mean/std are PRICE stats and size_max scales
+    volume; under 'fractional_log1p' size_max is None and mean/std are the size z-score stats.
+    Whichever scheme produced the checkpoint being loaded must be the active NORM_SCHEME here
+    too (module-level, set via ENCODER_NORM_SCHEME) -- a mismatch would silently feed the encoder
+    out-of-distribution input at inference time relative to what it was trained on."""
     ref_days = ENC_CFG['threshold_reference_days']
-    _, _, size_mean, size_std, _, _ = build_dataset(ref_days, coin)
-    return size_mean, size_std
+    _, _, mean, std, size_max, _, _ = build_dataset(ref_days, coin)
+    return mean, std, size_max
 
 
-def per_second_embeddings(encoder, date, coin, size_mean, size_std, device='cpu', batch_size=512):
+def per_second_embeddings(encoder, date, coin, size_mean, size_std, size_max=None, device='cpu', batch_size=512):
     """Returns a pandas Series indexed by the 1-second tick_time each window ends on, valued at
     that window's 64-dim encoder embedding (as a length-64 float32 numpy array per entry).
     Raises FileNotFoundError if `date` has no 1-second LOB snapshot for `coin`."""
@@ -81,7 +87,7 @@ def per_second_embeddings(encoder, date, coin, size_mean, size_std, device='cpu'
             f"for background on which RL clean-universe days this can affect.")
     df = load_day_coin(date, coin)
     mid, features = raw_arrays(df)
-    features = apply_size_scaling(features, size_mean, size_std)
+    features = apply_size_scaling(features, size_mean, size_std, size_max)
 
     n_windows = len(mid) - WINDOW - HORIZON + 1
     if n_windows <= 0:
@@ -112,14 +118,14 @@ def broadcast_to_rl_ticks(second_embeddings: pd.Series, rl_tick_times: pd.Dateti
 if __name__ == '__main__':
     import time
     t0 = time.time()
-    ckpt = REPO / 'experiments/20260829_141510_lob_encoder_pretrain/encoder_best.pt'
+    ckpt = REPO / 'experiments/20260917_085545_lob_encoder_pretrain_paper_zscore_maxnorm/encoder_best.pt'
     encoder = load_encoder(ckpt)
     print(f"encoder loaded, {time.time()-t0:.1f}s")
 
-    size_mean, size_std = get_size_scaler('BTC')
-    print(f"BTC size scaler: mean={size_mean:.3f} std={size_std:.3f}, {time.time()-t0:.1f}s")
+    size_mean, size_std, size_max = get_size_scaler('BTC')
+    print(f"BTC scaler: mean={size_mean:.3f} std={size_std:.3f} size_max={size_max}, {time.time()-t0:.1f}s")
 
-    embs = per_second_embeddings(encoder, '2025-12-01', 'BTC', size_mean, size_std)
+    embs = per_second_embeddings(encoder, '2025-12-01', 'BTC', size_mean, size_std, size_max=size_max)
     print(f"per-second embeddings: {len(embs)} seconds, {time.time()-t0:.1f}s")
     print(f"first timestamp: {embs.index[0]}, last: {embs.index[-1]}")
     print(f"embedding shape per tick: {embs.iloc[0].shape}")
@@ -136,7 +142,7 @@ if __name__ == '__main__':
                          if not has_1s_lob(d, 'BTC')), None)
     if missing_day:
         try:
-            per_second_embeddings(encoder, missing_day, 'BTC', size_mean, size_std)
+            per_second_embeddings(encoder, missing_day, 'BTC', size_mean, size_std, size_max=size_max)
         except FileNotFoundError as e:
             print(f"\nConfirmed missing-day case raises clearly rather than silently: {e}")
     else:

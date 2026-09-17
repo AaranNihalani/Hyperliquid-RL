@@ -50,15 +50,19 @@ def build_secondary_observations(df: pd.DataFrame) -> np.ndarray:
 
 
 def build_primary_observations(df: pd.DataFrame, encoder, size_mean: float, size_std: float,
-                                date: str, coin: str, device: str = 'cpu') -> np.ndarray:
+                                date: str, coin: str, size_max: float = None,
+                                device: str = 'cpu') -> np.ndarray:
     """Encoder-embedding ([H]) observation vector. df must be one (address, coin, date, hour)
     episode's rows, sorted by tick_time (as episode parquet files already are). `date`/`coin`
     identify which 1-second LOB snapshot to compute embeddings from (encoder_bridge.py raises
     FileNotFoundError if none exists -- expected to always succeed, since all 19 RL
-    clean-universe days have coverage).
+    clean-universe days have coverage). size_mean/size_std/size_max must come from the SAME
+    get_size_scaler(coin) call, matching whichever NORM_SCHEME the loaded encoder checkpoint was
+    trained under (see encoder_bridge.get_size_scaler's docstring).
     Returns (len(df), 99) float32."""
     from src.agents.encoder_bridge import per_second_embeddings, broadcast_to_rl_ticks
-    second_embeddings = per_second_embeddings(encoder, date, coin, size_mean, size_std, device=device)
+    second_embeddings = per_second_embeddings(encoder, date, coin, size_mean, size_std,
+                                               size_max=size_max, device=device)
     rl_tick_times = pd.DatetimeIndex(df['tick_time'])
     embeddings = broadcast_to_rl_ticks(second_embeddings, rl_tick_times).astype(np.float32)
     return np.concatenate([embeddings, _shared_tail(df)], axis=1)

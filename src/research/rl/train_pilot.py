@@ -63,6 +63,15 @@ def main():
                          "found in spoofer_profitability_check.py to show a real inventory-skew "
                          "signal (top profitability tercile AND long median-order-lifetime tercile "
                          "-- reads data/processed/market_maker_candidate_labels.csv).")
+    p.add_argument('--critic-lr', type=float, default=None,
+                    help="override AGENT_CFG['learning_rate'] -- for the calibration-sweep "
+                         "methodology (Report 02 Sec. 6.1) on datasets much smaller than the "
+                         "full candidate pool the default was calibrated on.")
+    p.add_argument('--conservative-weight', type=float, default=None,
+                    help="override AGENT_CFG['cql_alpha'] -- same calibration-sweep use case.")
+    p.add_argument('--skip-backtest', action='store_true',
+                    help='skip the post-training backtest -- for a calibration sweep judged on '
+                         'training-loss stability alone, where the backtest cost is pure overhead.')
     args = p.parse_args()
 
     d3rlpy.seed(args.seed)
@@ -72,7 +81,11 @@ def main():
     encoder, get_size_scaler = None, None
     if args.agent == 'primary':
         from src.agents.encoder_bridge import load_encoder, get_size_scaler as gss
-        ckpt = REPO / 'experiments' / '20260829_141510_lob_encoder_pretrain' / 'encoder_best.pt'
+        # Report 03 Sec. 2.1: the exact Attn-LOB replica trained with the paper's own
+        # z-score/max-norm input scheme (67.20% val balanced accuracy) is the encoder decided on
+        # for the primary agent, superseding the original design's earlier checkpoint.
+        ckpt = (REPO / 'experiments' / '20260917_085545_lob_encoder_pretrain_paper_zscore_maxnorm'
+                / 'encoder_best.pt')
         encoder = load_encoder(ckpt, device=args.device)
         get_size_scaler = gss
         log(f"encoder loaded from {ckpt}")
@@ -94,9 +107,13 @@ def main():
     log(f"train dataset: {train_ds.transition_count:,} transitions across "
         f"{len(train_ds.episodes)} episodes, obs dim {train_ds.episodes[0].observations.shape[1]}")
 
-    cql = build_cql_config(dataset=train_ds).create(device=(args.device if args.device != 'cpu' else False))
+    cql = build_cql_config(dataset=train_ds, critic_learning_rate=args.critic_lr,
+                            conservative_weight=args.conservative_weight
+                            ).create(device=(args.device if args.device != 'cpu' else False))
     cql.build_with_dataset(train_ds)
-    log(f"training CalQL for {args.n_steps} steps")
+    log(f"training CalQL for {args.n_steps} steps "
+        f"(critic_lr={args.critic_lr if args.critic_lr is not None else 'default'}, "
+        f"conservative_weight={args.conservative_weight if args.conservative_weight is not None else 'default'})")
     t0 = time.time()
     cql.fit(train_ds, n_steps=args.n_steps, n_steps_per_epoch=max(args.n_steps // 10, 1),
             show_progress=False)
@@ -107,16 +124,20 @@ def main():
     cql.save(str(out_dir / 'policy.d3'))
     log(f"checkpoint saved to {out_dir / 'policy.d3'}")
 
+    if args.skip_backtest:
+        log("--skip-backtest set, done.")
+        return
+
     manifest = pd.read_parquet(MANIFEST)
     test_rows = manifest[(manifest['fold_id'] == args.fold) & (manifest['split'] == 'test')]
     test_days = sorted(test_rows[['coin', 'date']].drop_duplicates().itertuples(index=False))
 
     for coin, date in test_days:
-        kwargs = dict(encoder=encoder, size_mean=None, size_std=None, device=args.device,
+        kwargs = dict(encoder=encoder, size_mean=None, size_std=None, size_max=None, device=args.device,
                        max_trades=args.max_trades)
         if args.agent == 'primary':
-            size_mean, size_std = get_size_scaler(coin)
-            kwargs.update(size_mean=size_mean, size_std=size_std)
+            size_mean, size_std, size_max = get_size_scaler(coin)
+            kwargs.update(size_mean=size_mean, size_std=size_std, size_max=size_max)
         result = run_policy_backtest(cql, date, coin, args.agent, **kwargs)
         log(f"  backtest {coin} {date}: equity=${result['final_equity']:.2f}, "
             f"fills={result['n_fills']}, final_inv={result['final_inventory']:.4f}")

@@ -9,7 +9,7 @@ Four sequential reports live in `reports/`:
 |---|---|---|
 | 00 | Market-maker identification | Finalized |
 | 01 | Order-flow regime characterization | Finalized |
-| 02 | RL training design (episode/state/action/reward, algorithm choice, splits) | Finalized |
+| 02 | RL training design (episode/state/action/reward, algorithm choice, splits) | Rewritten (encoder section, architecture diagram, stale numbers corrected) -- awaiting sign-off before re-freezing |
 | 03 | Training results (encoder pretraining, secondary-agent investigation) | In progress |
 
 ## Current status

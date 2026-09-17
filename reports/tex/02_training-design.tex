@@ -19,6 +19,10 @@
 \usepackage[section]{placeins}
 \usepackage{needspace}
 
+% --- Diagrams ---
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta, positioning, fit, backgrounds}
+
 % --- Code ---
 \usepackage{listings}
 \usepackage{xcolor}
@@ -109,7 +113,7 @@ AMM-ORL's state space uses two feature groups: an order-book feature, extracted 
 \toprule
 \textbf{Group} & \textbf{Features} \\
 \midrule
-Order book (primary) & 10-price-level depth snapshot per side (bid/ask price and volume at each level, 40 values), encoded by a CNN front end plus self-attention over the time axis, following Attn-LOB (Guo, Lin \& Huang, \emph{Market Making with Deep Reinforcement Learning from Limit Order Books}, 2023) -- AMM-ORL's own cited source for its state encoder, adding a multi-scale convolutional block and self-attention on top of the standard CNN-over-LOB-depth design (Report 03 Section 2) \\
+Order book (primary) & 10-price-level depth snapshot per side (bid/ask price and volume at each level, 40 values), encoded by a CNN/Inception/attention network replicating Attn-LOB (Guo, Lin \& Huang, \emph{Market Making with Deep Reinforcement Learning from Limit Order Books}, 2023) layer-for-layer -- AMM-ORL's own cited source for its state encoder. Architecture and pretraining result in full below (Section~\ref{sec:encoder-arch}) and in Report 03 Section 2 \\
 Agent & inventory, time elapsed since episode start \\
 Calendar / regime & hour of day and day of week, one-hot encoded (24+7=31 dimensions; supervisor guidance, over a cyclical sin/cos alternative, since Report 01's intraday effect is highly significant but not shown to be smooth or sinusoidal in shape, $p<10^{-12}$ for all three coins), recent realized volatility (continuous, Report 01's per-coin persistence-horizon rolling window) and its discrete tercile label (Report 01 Section 7 cuts) -- an addition beyond AMM-ORL's base two groups, justified independently by Report 01 rather than folded into the primary design silently \\
 \bottomrule
@@ -117,6 +121,59 @@ Calendar / regime & hour of day and day of week, one-hot encoded (24+7=31 dimens
 \end{center}
 
 The calendar/regime group is retained from the earlier handcrafted design because Report 01 validated each one directly, not because it was convenient to keep: intraday hour ($p<10^{-12}$ for all three coins), volatility regime (persists with lag-1 autocorrelation 0.67--0.70), and day of week (nominally significant, $p=0.01$--$0.03$, flagged there as a modest result). The other handcrafted market features used previously (recent order-flow intensity, recent mid-price return) are still dropped from the primary design: a CNN/attention encoder over the raw depth snapshot should recover comparable information directly from the book itself. Recent volatility is the one exception, added back explicitly rather than left to the encoder to recover implicitly: Section~\ref{sec:vol-ablation} explains why regime-dependent generalization cannot be validated by a held-out split given this project's data, which makes it more important, not less, that the policy has direct access to the regime signal itself rather than relying on the CNN to recover it as a side effect of the raw book.
+
+\subsection{Order-Book Encoder Architecture}
+\label{sec:encoder-arch}
+
+The encoder (\texttt{src/agents/encoder.py}) replicates Attn-LOB's own architecture layer-for-layer, verified directly against the paper's Figure 1 and Section III-B3 together with their public reference implementation (\texttt{github.com/imTurkey/Market-Making-with-Deep-Reinforcement-Learning-from-Limit-Order-Books}), not a paraphrase or an approximation. An earlier, structurally different design (a three-branch Inception block operating per-tick, followed by a two-layer, four-head full self-attention stack with a learned positional embedding) was tried first and is documented, alongside the reasoning for replacing it, in Report 03 Section 2.1; Figure~\ref{fig:encoder-arch} below and everything in this section describe the exact-replica design that superseded it and is the one carried forward to the primary agent.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+  node distance=6mm and 10mm,
+  box/.style={draw, rounded corners=1pt, align=center, minimum width=6.6cm, minimum height=1.05cm, font=\small},
+  smallbox/.style={draw, rounded corners=1pt, align=center, minimum width=3.6cm, minimum height=1.3cm, font=\scriptsize},
+  arr/.style={-{Latex[length=2mm]}, thick},
+  every node/.style={font=\small}
+]
+  \node[box] (input) {Input: order-book snapshot window\\$(T{=}28,\ 40\text{ features})$};
+  \node[box, below=of input] (stage1) {\textbf{Stage 1}: Conv2d$(1,2)$ stride $(1,2)$: $40\!\to\!20$\\
+    $+$ 2$\times$ Conv2d$(4,1)$ time-mix (`same')\\ $\to (32,\ 28,\ 20)$};
+  \node[box, below=of stage1] (stage2) {\textbf{Stage 2}: Conv2d$(1,5)$ stride $(1,5)$: $20\!\to\!4$\\
+    $+$ 2$\times$ Conv2d$(4,1)$ time-mix\\ $\to (32,\ 28,\ 4)$};
+  \node[box, below=of stage2] (stage3) {\textbf{Stage 3}: Conv2d$(1,4)$: $4\!\to\!1$ (feature axis collapses)\\
+    $+$ 2$\times$ Conv2d$(4,1)$ time-mix, squeeze\\ $\to (32,\ 28)$};
+
+  \node[smallbox, below=14mm of stage3, xshift=-4.2cm] (b1) {Branch 1\\ $1{\times}1 \to 3{\times}1$ conv\\ 64ch};
+  \node[smallbox, below=14mm of stage3] (b2) {Branch 2\\ $1{\times}1 \to 5{\times}1$ conv\\ 64ch};
+  \node[smallbox, below=14mm of stage3, xshift=4.2cm] (b3) {Branch 3\\ maxpool $\to 1{\times}1$ conv\\ 64ch};
+  \node[draw, dashed, rounded corners=2pt, fit=(b1)(b2)(b3), inner sep=3mm, label={[font=\small]above:\textbf{Inception Block}}] (inception) {};
+
+  \node[box, below=16mm of b2] (concat) {Concatenate: $\to (192,\ 28)$, transpose $\to (28, 192)$};
+  \node[box, below=of concat] (attn) {\textbf{Last-Query Multi-Head Attention}\\
+    query $=$ last tick $(1,192)$, key/value $=$ full window $(28,192)$\\
+    10 heads $\times$ key\_dim 16, output projection $\to 64$};
+  \node[box, below=of attn, minimum height=0.9cm] (output) {Output: 64-dim embedding $e_t$};
+
+  \draw[arr] (input) -- (stage1);
+  \draw[arr] (stage1) -- (stage2);
+  \draw[arr] (stage2) -- (stage3);
+  \draw[arr] (stage3.south) -- ++(0,-6mm) -| (b1.north);
+  \draw[arr] (stage3.south) -- (b2.north);
+  \draw[arr] (stage3.south) -- ++(0,-6mm) -| (b3.north);
+  \draw[arr] (b1.south) |- (concat.west);
+  \draw[arr] (b2.south) -- (concat.north);
+  \draw[arr] (b3.south) |- (concat.east);
+  \draw[arr] (concat) -- (attn);
+  \draw[arr] (attn) -- (output);
+\end{tikzpicture}
+\caption{The order-book encoder (\texttt{src/agents/encoder.py}), replicating Attn-LOB's own architecture layer-for-layer: three Conv2d stages alternating feature-axis downsampling with time-axis mixing, an Inception-style multi-branch block, and a last-timestep-as-query multi-head attention layer producing a 64-dim embedding. All LeakyReLU activations omitted from the diagram for clarity. Exact parameter count: 176,320, matching Attn-LOB's own reported Table I value.}
+\label{fig:encoder-arch}
+\end{figure}
+
+Two things are deliberately not copied from Attn-LOB's own reported numbers: their window ($T=50$) and label horizon (10) are event-counts on event-by-event order-book data (a Shenzhen Stock Exchange feed), not fixed-time ticks, so copying them directly onto this project's fixed 1-second-tick data would not mean the same thing; the window used instead ($T=28$, horizon 5) was re-derived from this project's own mid-price return autocorrelation at 1-second resolution. The encoder was verified structurally before any training result was trusted: an exact parameter-count match to Attn-LOB's own reported 176,320 (Table I of their paper), and a correct forward pass at both this project's own window length and Attn-LOB's original $T=50$.
+
+Also decided at this stage, and equally load-bearing: Attn-LOB's own input normalization (Section III-B2 of their paper) is a genuinely different scheme from what this project used to construct training windows -- z-score normalization on the price sequence and max-normalization on the volume sequence, rather than a fractional offset from the tick's own mid-price for price and $\log(1+x)$ for size. Retraining with Attn-LOB's own normalization scheme, architecture and everything else held fixed, reaches \textbf{67.20\% best validation balanced accuracy} (epoch 17, early-stopped at epoch 22; per-class recall down/flat/up: 78.6\%/47.6\%/75.5\%), the best result obtained across every encoder configuration tried in this project, and is the checkpoint carried forward to the primary agent. The full comparison against the earlier design and against this same architecture under the original (mismatched) normalization is in Report 03 Section 2.1.
 
 \textbf{Action space.} Continuous, two-dimensional, following AMM-ORL's Avellaneda-Stoikov-inspired design: a bid offset and an ask offset from the mid-price, expressed in basis points of mid rather than raw dollars (Section~\ref{sec:creditrl}'s training-design discussion covers why this changed from an earlier raw-dollar formulation) -- matching the convention the Avellaneda-Stoikov benchmark (Section~\ref{sec:as}) itself already uses, where the optimal deltas are relative to the reservation price rather than an absolute dollar amount. AMM-ORL's action space additionally controls quoted size; this is deferred here (Limitations) since Report 00's heuristics were computed on quote presence and price, not on a validated size-setting policy.
 
@@ -189,7 +246,7 @@ A single fixed block -- pretrain the encoder on week 1, train the RL policy on w
 
 This introduces a new leakage question the single-split design did not have to consider: the encoder's own pretraining data (2025-12-01--12-05, plus eleven further non-RL days, Report 03 Section 2) overlaps the earliest 5 of the 19 clean RL days. Checked directly against the fold manifest: folds 0 and 1's \emph{test} days (2025-12-04, 2025-12-05) are the encoder's own training day and validation day respectively, and both folds' entire \emph{train} sets (2025-12-01--03 and 2025-12-02--04) also fall inside the encoder's pretraining window. Fold 2's entire train set (2025-12-03--05) does too, though its test day (2025-12-08) does not. Folds 3 and 4 each use one or two of 2025-12-04/05 as train days alongside days outside the window. Folds 5 through 15 (11 of the 16) have no overlap with the encoder's pretraining data at all.
 
-The practical severity of this overlap is worth quantifying rather than only flagging. The encoder pools 3,886,474 training windows across 16 days (Report 03 Section 2); each of the 5 overlapping days contributes on the order of $1/16 \approx 6.25\%$ of its total training signal, not an outsized share. More importantly, a 106,432-parameter encoder trained with heavy class-weighted loss over millions of windows has limited capacity to memorize day-specific idiosyncrasies rather than the generic microstructure patterns pretraining is meant to teach it: its validation balanced accuracy rises through training and plateaus around epoch 8--10 rather than degrading (Report 03 Section 2, Fig.~1), the pattern early stopping (on validation balanced accuracy, 5-epoch patience) is specifically designed to catch, not the signature of a model that has memorized specific days, which would show validation performance collapsing once training moves past whatever point it started overfitting to day-specific structure. The risk is therefore real but plausibly small in magnitude, not zero -- and since excluding the overlapping folds costs little (11 of 16 folds remain, still enough for both hyperparameter tuning and a genuinely diverse final evaluation, Section~\ref{sec:vol-ablation}), \textbf{folds 0--4 are excluded from every reported RL result} rather than kept with a caveat. They remain useful only for early pipeline debugging, where leakage does not matter. Folds 5--15 are the genuinely disjoint set all final results are drawn from. Within that clean set, the same chronological-holdout principle used everywhere else in this report is applied again rather than introduced fresh: folds 5--9 (test days 2025-12-11, 12, 15, 16, 17) serve as the hyperparameter-validation set, and folds 10--15 (test days 2025-12-18, 19, 22, 23, 26, 29) are touched exactly once, for final reported evaluation -- chronologically last, not randomly sampled, so tuning still only ever looks forward from what it is evaluated on.
+The practical severity of this overlap is worth quantifying rather than only flagging. The encoder pools 3,886,474 training windows across 16 days (Report 03 Section 2); each of the 5 overlapping days contributes on the order of $1/16 \approx 6.25\%$ of its total training signal, not an outsized share. More importantly, a 176,320-parameter encoder (Section~\ref{sec:encoder-arch}) trained with heavy class-weighted loss over millions of windows has limited capacity to memorize day-specific idiosyncrasies rather than the generic microstructure patterns pretraining is meant to teach it: its validation balanced accuracy rises through training and plateaus around epoch 17 rather than degrading (Report 03 Section 2), the pattern early stopping (on validation balanced accuracy, 5-epoch patience) is specifically designed to catch, not the signature of a model that has memorized specific days, which would show validation performance collapsing once training moves past whatever point it started overfitting to day-specific structure. The risk is therefore real but plausibly small in magnitude, not zero -- and since excluding the overlapping folds costs little (11 of 16 folds remain, still enough for both hyperparameter tuning and a genuinely diverse final evaluation, Section~\ref{sec:vol-ablation}), \textbf{folds 0--4 are excluded from every reported RL result} rather than kept with a caveat. They remain useful only for early pipeline debugging, where leakage does not matter. Folds 5--15 are the genuinely disjoint set all final results are drawn from. Within that clean set, the same chronological-holdout principle used everywhere else in this report is applied again rather than introduced fresh: folds 5--9 (test days 2025-12-11, 12, 15, 16, 17) serve as the hyperparameter-validation set, and folds 10--15 (test days 2025-12-18, 19, 22, 23, 26, 29) are touched exactly once, for final reported evaluation -- chronologically last, not randomly sampled, so tuning still only ever looks forward from what it is evaluated on.
 
 \begin{center}
 \begin{tabular}{@{}lll@{}}
@@ -405,7 +462,7 @@ This is a genuine, mixed finding, not a clean win or a clean rejection. For BTC 
 \label{sec:limitations}
 
 \begin{itemize}
-  \item \textbf{Encoder is pretrained; the RL agent that uses it is not.} Section~\ref{sec:state} adopts AMM-ORL's order-book encoder as the primary state design. The encoder itself is now pretrained (Report 03, Section 2) on the full corpus and compared directly against Attn-LOB's published results. What remains is training an actual RL policy on top of its embeddings: until that happens, the primary design's encoder half is validated but the policy half exists on paper only, and the secondary handcrafted-feature agent (Section~\ref{sec:state}) is the one that can actually be trained today.
+  \item \textbf{Primary-agent training is in progress, not yet reported.} Section~\ref{sec:state} adopts AMM-ORL's order-book encoder as the primary state design. The encoder itself is pretrained (Section~\ref{sec:encoder-arch}, Report 03 Section 2) and the choice between the two architectures tried is resolved in favour of the exact Attn-LOB replica under its own normalization scheme (67.20\% validation balanced accuracy). A small-subsample pilot run confirmed the full encoder-to-CQL pipeline works end-to-end (correct observation dimensionality, clean training, a completed backtest); a full-scale (100,000-step) training run was underway at the time of writing. Full results belong in Report 03 once that run and its backtest are complete.
   \item \textbf{Order-book reconstruction pilot uses last-trade price for the episode pilot specifically.} The state/action/reward pilot (Section~\ref{sec:dataset}) predates the LOB reconstruction work (Section~\ref{sec:lob}) and still uses last-trade price as a mid-price proxy, forward-filled to the tick grid, rather than a reconstructed best bid/ask. The sharp, brief action-offset spike visible in Fig.~\ref{fig:pilot} at the 15:00 UTC crash is a direct consequence: during a fast move, the forward-filled proxy can transiently lag the candidate's actual quote update within a single 30-second tick. Re-running the pilot on top of reconstructed depth snapshots, once those exist at scale, is a natural check on whether this artefact persists.
   \item \textbf{LOB reconstruction has a small, traced residual.} 0.1\% of ticks on the validated day show a brief, self-resolving crossed book (Section~\ref{sec:lob}), caused by a rare gap in \texttt{book\_diffs}' own removal reporting coinciding with a window with no real trades to serve as a corrective signal. Judged acceptable for pretraining data given its size and traced cause rather than pursued further with an untested heuristic fix.
   \item \textbf{Rolling-fold overlap with encoder pretraining costs 5 of 16 folds.} Section~\ref{sec:split}'s walk-forward scheme loses folds 0--4 to overlap with the encoder's own pretraining days, leaving 11 of 16 folds usable rather than the full set the 19-day universe could otherwise support. This is the direct cost of extending RL evaluation across the whole clean universe rather than reserving a separate block for it, and is judged worth paying: it is what buys the cross-regime test-day diversity Section~\ref{sec:vol-ablation} reports, which a single fixed test week could not have supplied at any size.

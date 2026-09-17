@@ -69,14 +69,22 @@ def _robust_bounds(values: np.ndarray) -> tuple:
     return lo.astype(np.float32), hi.astype(np.float32)
 
 
-def build_cql_config(dataset: MDPDataset = None) -> CalQLConfig:
+def build_cql_config(dataset: MDPDataset = None, critic_learning_rate: float = None,
+                      conservative_weight: float = None) -> CalQLConfig:
     """If `dataset` is given, observation/action/reward MinMax scalers are fit here with the
     zero-range guard above, rather than left to d3rlpy's own auto-fit inside
     build_with_dataset()/fit(). Pass the same dataset the model will actually train on.
 
     Uses Cal-QL (Nakamoto et al., 2023) rather than plain CQL: Cal-QL corrects for the
     dramatically underestimated Q-values conservative offline RL methods otherwise produce, which
-    gave a measurable stabilizing effect on actor_loss over a full training run."""
+    gave a measurable stabilizing effect on actor_loss over a full training run.
+
+    critic_learning_rate/conservative_weight: override the project's standard config values
+    (AGENT_CFG['learning_rate']/['cql_alpha'], calibrated on the full candidate pool). Used for
+    the calibration-sweep methodology (Report 02 Section 6.1) when retraining on a much smaller,
+    more concentrated dataset -- e.g. the curated top-profit/long-lifetime candidate subset --
+    where the full-pool values are not guaranteed to transfer and produced real instability
+    (unbounded critic/actor loss growth) when tried unchanged."""
     if dataset is not None:
         all_obs = np.concatenate([ep.observations for ep in dataset.episodes], axis=0)
         all_act = np.concatenate([ep.actions for ep in dataset.episodes], axis=0)
@@ -108,7 +116,8 @@ def build_cql_config(dataset: MDPDataset = None) -> CalQLConfig:
     return CalQLConfig(
         batch_size=AGENT_CFG['batch_size'],
         gamma=AGENT_CFG['gamma'],
-        critic_learning_rate=AGENT_CFG['learning_rate'],
+        critic_learning_rate=(critic_learning_rate if critic_learning_rate is not None
+                               else AGENT_CFG['learning_rate']),
         critic_optim_factory=AdamFactory(
             weight_decay=AGENT_CFG['critic_weight_decay'],
             clip_grad_norm=AGENT_CFG['critic_grad_clip_norm'],
@@ -117,7 +126,8 @@ def build_cql_config(dataset: MDPDataset = None) -> CalQLConfig:
         actor_encoder_factory=actor_encoder_factory,
         critic_encoder_factory=critic_encoder_factory,
         n_critics=AGENT_CFG['n_critics'],
-        conservative_weight=AGENT_CFG['cql_alpha'],
+        conservative_weight=(conservative_weight if conservative_weight is not None
+                              else AGENT_CFG['cql_alpha']),
         alpha_threshold=AGENT_CFG['alpha_threshold'],
         alpha_learning_rate=AGENT_CFG['alpha_learning_rate'],
         initial_alpha=AGENT_CFG['initial_alpha'],

@@ -48,8 +48,8 @@ def _sample_episode_files(fold_id: int, split: str, max_episodes: int, seed: int
 def build_mdp_dataset(fold_id: int, split: str, mode: str, max_files: int = 40, seed: int = 42,
                        encoder=None, get_size_scaler=None, device: str = 'cpu',
                        candidate_keys: set = None, max_candidates_per_file: int = 8) -> MDPDataset:
-    """mode: 'primary' (needs encoder + get_size_scaler, a callable coin -> (mean, std), from
-    src.agents.encoder_bridge.get_size_scaler) or 'secondary' (handcrafted features only).
+    """mode: 'primary' (needs encoder + get_size_scaler, a callable coin -> (mean, std, size_max),
+    from src.agents.encoder_bridge.get_size_scaler) or 'secondary' (handcrafted features only).
 
     max_files caps how many (coin, date, hour) files get loaded -- NOT a literal transition-count
     cap, since files vary in candidate count; sized so max_files=40 keeps a pilot run in the
@@ -110,8 +110,8 @@ def build_mdp_dataset(fold_id: int, split: str, mode: str, max_files: int = 40, 
                 coin = row['coin']
                 if coin not in size_scaler_cache:
                     size_scaler_cache[coin] = get_size_scaler(coin)
-                size_mean, size_std = size_scaler_cache[coin]
-                obs = build_primary_observations(ep, encoder, size_mean, size_std,
+                size_mean, size_std, size_max = size_scaler_cache[coin]
+                obs = build_primary_observations(ep, encoder, size_mean, size_std, size_max=size_max,
                                                   date=row['date'], coin=coin, device=device)
 
             actions = ep[['reservation_offset', 'half_spread']].to_numpy(dtype=np.float32)

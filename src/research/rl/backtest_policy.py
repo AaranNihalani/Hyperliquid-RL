@@ -99,7 +99,7 @@ CHUNK_SIZE = 2000  # trades per speculative batch -- see run_policy_backtest's d
 
 
 def run_policy_backtest(policy, date: str, coin: str, mode: str, encoder=None,
-                         size_mean=None, size_std=None, device: str = 'cpu',
+                         size_mean=None, size_std=None, size_max=None, device: str = 'cpu',
                          max_trades: int = None) -> dict:
     """Runs one trained policy against one real historical day, event-driven on real trades.
     mode: 'primary' or 'secondary', matching how `policy` was trained.
@@ -151,7 +151,8 @@ def run_policy_backtest(policy, date: str, coin: str, mode: str, encoder=None,
     order_book = None
     if mode == 'primary':
         from src.agents.encoder_bridge import per_second_embeddings, broadcast_to_rl_ticks
-        second_emb = per_second_embeddings(encoder, date, coin, size_mean, size_std, device=device)
+        second_emb = per_second_embeddings(encoder, date, coin, size_mean, size_std,
+                                            size_max=size_max, device=device)
         embeddings = broadcast_to_rl_ticks(second_emb, pd.DatetimeIndex(market.index))
         order_book = pd.Series(list(embeddings), index=market.index)
 

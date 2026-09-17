@@ -89,7 +89,11 @@ PRICE_IDX = list(range(0, 4 * N_LEVELS, 2))  # even positions
 #    different absolute price scales that a single fitted mean/std could not otherwise generalize
 #    across; z-scoring is applied on top of that, taking the place of size's z-score in the
 #    original scheme.
-NORM_SCHEME = os.environ.get('ENCODER_NORM_SCHEME', 'fractional_log1p')
+# Default is 'paper_zscore_maxnorm': Report 03 Sec. 2.1 found this closes the exact-replica's
+# underperformance gap and exceeds the original design (67.20% vs. 66.43%/60.34% val balanced
+# accuracy) -- it is the encoder decided on for the primary agent, not an experimental variant.
+# Set ENCODER_NORM_SCHEME=fractional_log1p to reproduce the original (pre-fix) comparison point.
+NORM_SCHEME = os.environ.get('ENCODER_NORM_SCHEME', 'paper_zscore_maxnorm')
 assert NORM_SCHEME in ('fractional_log1p', 'paper_zscore_maxnorm'), NORM_SCHEME
 
 

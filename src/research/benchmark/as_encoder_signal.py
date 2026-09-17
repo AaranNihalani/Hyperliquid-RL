@@ -61,7 +61,9 @@ COIN_PARAMS = {
 # has been corrected). Same 6 days for every coin, matching how the finite/infinite AS variants
 # already evaluate (Report 02 Section 8), not one day per coin.
 EVAL_DAYS = ['2025-12-18', '2025-12-19', '2025-12-22', '2025-12-23', '2025-12-26', '2025-12-29']
-CHECKPOINT = REPO / 'experiments/20260829_141510_lob_encoder_pretrain/encoder_best.pt'
+# Report 03 Sec. 2.1: superseded by the exact Attn-LOB replica trained with the paper's own
+# normalization scheme (67.20% val balanced accuracy) -- the encoder decided on going forward.
+CHECKPOINT = REPO / 'experiments/20260917_085545_lob_encoder_pretrain_paper_zscore_maxnorm/encoder_best.pt'
 KAPPA_SWEEP = [0.0, 0.5, 1.0, 2.0]  # signal-strength scaling: 0.0 reproduces the finite AS model
                                     # exactly (sanity check), the rest test whether the signal helps
 
@@ -76,7 +78,7 @@ def fit_signal_probe(encoder, coin, device='cpu'):
     the embeddings' own training distribution, not new data. Returns a probe mapping a 64-dim
     embedding to a signal in [-1, 1] (P(up) - P(down), collapsing "flat" out of the decision)."""
     from src.research.encoder.pretrain import load_day_coin, raw_arrays, apply_size_scaling, WINDOW, HORIZON
-    size_mean, size_std = get_size_scaler(coin)
+    size_mean, size_std, size_max = get_size_scaler(coin)
     train_days = ENC_CFG['pretrain_days']
 
     batch_size = 512  # a full day's ~86,400 windows in one forward pass OOM'd on a shared GPU
@@ -85,7 +87,7 @@ def fit_signal_probe(encoder, coin, device='cpu'):
     for date in train_days:
         df = load_day_coin(date, coin)
         mid, features = raw_arrays(df)
-        features = apply_size_scaling(features, size_mean, size_std)
+        features = apply_size_scaling(features, size_mean, size_std, size_max)
         n_windows = len(mid) - WINDOW - HORIZON + 1
         if n_windows <= 0:
             continue
@@ -174,13 +176,14 @@ if __name__ == '__main__':
     results = []
     for coin, p in COIN_PARAMS.items():
         probe = fit_signal_probe(encoder, coin, device=device)
-        size_mean, size_std = get_size_scaler(coin)
+        size_mean, size_std, size_max = get_size_scaler(coin)
         for date in EVAL_DAYS:
             if date not in DAYS_WITH_1S_LOB:
                 log(f"SKIP {coin} {date}: no 1-second LOB data yet (run lob_reconstruction_highfreq.py "
                     f"--dates for this day first)")
                 continue
-            embs = per_second_embeddings(encoder, date, coin, size_mean, size_std, device=device)
+            embs = per_second_embeddings(encoder, date, coin, size_mean, size_std,
+                                          size_max=size_max, device=device)
             signal_vals = 2 * probe.predict_proba(np.stack(embs.to_numpy()))[:, 1] - 1  # -> [-1, 1]
             signal_series = pd.Series(signal_vals, index=embs.index).sort_index()
             # per_second_embeddings' index comes from pd.to_datetime on the LOB snapshot file's
