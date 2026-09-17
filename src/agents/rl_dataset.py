@@ -20,6 +20,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import yaml
 from d3rlpy.constants import ActionSpace
 from d3rlpy.dataset import MDPDataset
 
@@ -27,6 +28,7 @@ from src.agents.state_builder import build_primary_observations, build_secondary
 
 REPO = Path(__file__).resolve().parent.parent.parent
 MANIFEST = REPO / 'data' / 'processed' / 'rolling_fold_manifest.parquet'
+_CONFIGURED_SPREAD_PENALTY = yaml.safe_load(open(REPO / 'configs' / 'base.yaml'))['env']['spread_penalty']
 
 
 def _sample_episode_files(fold_id: int, split: str, max_episodes: int, seed: int) -> pd.DataFrame:
@@ -47,7 +49,8 @@ def _sample_episode_files(fold_id: int, split: str, max_episodes: int, seed: int
 
 def build_mdp_dataset(fold_id: int, split: str, mode: str, max_files: int = 40, seed: int = 42,
                        encoder=None, get_size_scaler=None, device: str = 'cpu',
-                       candidate_keys: set = None, max_candidates_per_file: int = 8) -> MDPDataset:
+                       candidate_keys: set = None, max_candidates_per_file: int = 8,
+                       spread_penalty_override: float = None) -> MDPDataset:
     """mode: 'primary' (needs encoder + get_size_scaler, a callable coin -> (mean, std, size_max),
     from src.agents.encoder_bridge.get_size_scaler) or 'secondary' (handcrafted features only).
 
@@ -116,6 +119,14 @@ def build_mdp_dataset(fold_id: int, split: str, mode: str, max_files: int = 40, 
 
             actions = ep[['reservation_offset', 'half_spread']].to_numpy(dtype=np.float32)
             rewards = ep['reward'].to_numpy(dtype=np.float32)
+            if spread_penalty_override is not None:
+                # spread_cost = -spread_penalty * (2*half_spread) is linear in spread_penalty
+                # (episode_construction_full.py), so it can be rescaled post-hoc from the stored
+                # per-tick component without rebuilding the episode corpus: reward_new =
+                # reward_old - spread_cost_old + spread_cost_old * (new/old).
+                old_spread_cost = ep['spread_cost'].to_numpy(dtype=np.float32)
+                scale = spread_penalty_override / _CONFIGURED_SPREAD_PENALTY
+                rewards = rewards - old_spread_cost + old_spread_cost * scale
             terminals = np.zeros(len(ep), dtype=np.float32)
             terminals[-1] = 1.0
 

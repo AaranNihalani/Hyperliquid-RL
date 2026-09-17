@@ -72,6 +72,16 @@ def main():
     p.add_argument('--skip-backtest', action='store_true',
                     help='skip the post-training backtest -- for a calibration sweep judged on '
                          'training-loss stability alone, where the backtest cost is pure overhead.')
+    p.add_argument('--spread-penalty', type=float, default=None,
+                    help="override configs/base.yaml's env.spread_penalty (default 1.0e-3), "
+                         "rescaled post-hoc from the stored spread_cost component (linear in "
+                         "this weight) rather than requiring a full episode-corpus rebuild. "
+                         "Motivated by a measured reward-variance decomposition on the curated "
+                         "top-profit/long-lifetime subset: spread_cost is 96.4%% of reward "
+                         "variance there (vs. 0.1%% on the full pool), leaving almost no reward "
+                         "signal for reservation_offset's inventory-conditioning to be learned "
+                         "from -- this is a disclosed calibration test of that specific "
+                         "hypothesis, not a search for a value that produces a desired result.")
     args = p.parse_args()
 
     d3rlpy.seed(args.seed)
@@ -100,10 +110,12 @@ def main():
             f"(from {labels_path})")
 
     log(f"building train dataset (fold {args.fold}, {args.agent}, max_files={args.max_files}, "
-        f"candidate_filter={args.candidate_filter})")
+        f"candidate_filter={args.candidate_filter}, "
+        f"spread_penalty={args.spread_penalty if args.spread_penalty is not None else 'default'})")
     train_ds = build_mdp_dataset(args.fold, 'train', args.agent, max_files=args.max_files,
                                   encoder=encoder, get_size_scaler=get_size_scaler, device=args.device,
-                                  candidate_keys=candidate_keys)
+                                  candidate_keys=candidate_keys,
+                                  spread_penalty_override=args.spread_penalty)
     log(f"train dataset: {train_ds.transition_count:,} transitions across "
         f"{len(train_ds.episodes)} episodes, obs dim {train_ds.episodes[0].observations.shape[1]}")
 
