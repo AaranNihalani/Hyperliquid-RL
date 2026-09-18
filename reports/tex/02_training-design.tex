@@ -129,19 +129,26 @@ The encoder (\texttt{src/agents/encoder.py}) replicates Attn-LOB's own architect
 
 \begin{figure}[htbp]
 \centering
+\definecolor{iogray}{RGB}{237,237,237}
+\definecolor{convblue}{RGB}{209,229,247}
+\definecolor{incgreen}{RGB}{213,240,213}
+\definecolor{attnamber}{RGB}{252,229,195}
 \begin{tikzpicture}[
   node distance=6mm and 10mm,
-  box/.style={draw, rounded corners=1pt, align=center, minimum width=6.6cm, minimum height=1.05cm, font=\small},
-  smallbox/.style={draw, rounded corners=1pt, align=center, minimum width=3.6cm, minimum height=1.3cm, font=\scriptsize},
+  box/.style={draw, rounded corners=1pt, align=center, minimum width=6.6cm, minimum height=1.05cm, font=\small, fill=iogray},
+  convbox/.style={box, fill=convblue},
+  smallbox/.style={draw, rounded corners=1pt, align=center, minimum width=3.6cm, minimum height=1.3cm, font=\scriptsize, fill=incgreen},
+  concatbox/.style={box, fill=iogray},
+  attnbox/.style={box, fill=attnamber},
   arr/.style={-{Latex[length=2mm]}, thick},
   every node/.style={font=\small}
 ]
   \node[box] (input) {Input: order-book snapshot window\\$(T{=}28,\ 40\text{ features})$};
-  \node[box, below=of input] (stage1) {\textbf{Stage 1}: Conv2d$(1,2)$ stride $(1,2)$: $40\!\to\!20$\\
+  \node[convbox, below=of input] (stage1) {\textbf{Stage 1}: Conv2d$(1,2)$ stride $(1,2)$: $40\!\to\!20$\\
     $+$ 2$\times$ Conv2d$(4,1)$ time-mix (`same')\\ $\to (32,\ 28,\ 20)$};
-  \node[box, below=of stage1] (stage2) {\textbf{Stage 2}: Conv2d$(1,5)$ stride $(1,5)$: $20\!\to\!4$\\
+  \node[convbox, below=of stage1] (stage2) {\textbf{Stage 2}: Conv2d$(1,5)$ stride $(1,5)$: $20\!\to\!4$\\
     $+$ 2$\times$ Conv2d$(4,1)$ time-mix\\ $\to (32,\ 28,\ 4)$};
-  \node[box, below=of stage2] (stage3) {\textbf{Stage 3}: Conv2d$(1,4)$: $4\!\to\!1$ (feature axis collapses)\\
+  \node[convbox, below=of stage2] (stage3) {\textbf{Stage 3}: Conv2d$(1,4)$: $4\!\to\!1$ (feature axis collapses)\\
     $+$ 2$\times$ Conv2d$(4,1)$ time-mix, squeeze\\ $\to (32,\ 28)$};
 
   \node[smallbox, below=14mm of stage3, xshift=-4.2cm] (b1) {Branch 1\\ $1{\times}1 \to 3{\times}1$ conv\\ 64ch};
@@ -149,8 +156,8 @@ The encoder (\texttt{src/agents/encoder.py}) replicates Attn-LOB's own architect
   \node[smallbox, below=14mm of stage3, xshift=4.2cm] (b3) {Branch 3\\ maxpool $\to 1{\times}1$ conv\\ 64ch};
   \node[draw, dashed, rounded corners=2pt, fit=(b1)(b2)(b3), inner sep=3mm, label={[font=\small]above:\textbf{Inception Block}}] (inception) {};
 
-  \node[box, below=16mm of b2] (concat) {Concatenate: $\to (192,\ 28)$, transpose $\to (28, 192)$};
-  \node[box, below=of concat] (attn) {\textbf{Last-Query Multi-Head Attention}\\
+  \node[concatbox, below=16mm of b2] (concat) {Concatenate: $\to (192,\ 28)$, transpose $\to (28, 192)$};
+  \node[attnbox, below=of concat] (attn) {\textbf{Last-Query Multi-Head Attention}\\
     query $=$ last tick $(1,192)$, key/value $=$ full window $(28,192)$\\
     10 heads $\times$ key\_dim 16, output projection $\to 64$};
   \node[box, below=of attn, minimum height=0.9cm] (output) {Output: 64-dim embedding $e_t$};
