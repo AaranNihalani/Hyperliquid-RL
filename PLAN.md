@@ -122,8 +122,63 @@ architecture. Next steps, in order:
    book rate (vs. 8.1% ETH, ~0% BTC) worth flagging for any SOL-specific result elsewhere.
 4. **Train the primary agent `[H]`**, using the resolved encoder from (2), informed by (1) once
    it completes -- ideally also on the curated candidate subset, once the secondary-agent retrain
-   confirms it's worth it. Start with a small data subsample first, per the standing "confirm it
-   works before scaling up" principle.
+   confirms it's worth it. **Full 100k-step run complete; result is equally negative.** Training
+   curve plateaued at a bounded critic loss (~15,555), consistent with the same "expected
+   TD-bootstrap convergence" shape as `[I]`'s runs. Backtest is catastrophic on all three coins
+   (BTC -$9,696,493; ETH -$1,582,255; SOL -$815,603) and the sign-flip diagnostic shows the same
+   near-zero inventory-conditioning as `[I]` (52.1-53.0bps across every decile, under 1bps of
+   movement). This result, plus everything in item 5 below, is why `[H]` is not yet a candidate
+   for a "final" run -- the underlying training pathology needs to be understood first.
+
+5. **Root-caused (2026-09-18): the critic never receives enough effective training passes to
+   learn the action-dependent signal, regardless of curation, reward weighting, or CQL
+   calibration.** Following item 1's negative sign-flip result, four separate, independently
+   tested hypotheses were each ruled out with direct, validated evidence (not loss magnitude
+   alone -- every measurement below uses d3rlpy's own public `predict_value()`/`predict()` API,
+   after two earlier ad-hoc internal-API probes produced misleading results from bypassing
+   d3rlpy's observation/action scalers):
+   - **Reward reweighting**: `spread_penalty` swept across a 33x range (0.001 to 0.00003,
+     motivated by a measured reward-variance decomposition showing `spread_cost` at 96.4% of
+     variance on the curated subset vs. 0.1% on the full pool) produced virtually identical
+     policies at every value -- ruled out.
+   - **`conservative_weight` recalibration**: swept across a 100x range (0.1 down to 0.001,
+     since the last calibration (2026-09-11) predates the reward correction, action-space
+     reparameterization, observation-scaler coverage fix, actor/critic dropout split, and
+     seeding fix) -- `Q(s,a)` stayed flat to the 4th-5th decimal across a full 1000bps action
+     sweep at every value tested. Ruled out.
+   - **Discount factor**: `gamma=0.99` (effective horizon ~100 ticks) vs. the configured
+     `gamma=0.999` (~1000 ticks) tested head-to-head from a fresh random init, tracking Q growth
+     and action-sensitivity at steps {0, 100, 400, 1500, 5000, 8000}. Nearly identical Q
+     magnitude and identical relative-sensitivity-decay pattern at every checkpoint despite the
+     10x difference in horizon. Ruled out.
+   - **Weight decay / activation function**: both already correctly configured (`swish`,
+     `actor_weight_decay: 0`) per the original 2026-09 fix; actor/critic weight magnitudes
+     confirmed healthy (not collapsed) via direct inspection.
+   - **Confirmed mechanism, via direct causal manipulation**: relative action-sensitivity
+     (`Q`-range across a full real-action sweep, divided by `Q`'s own magnitude) peaks early in
+     training (~3.5% at step 100) and decays steadily as `Q`'s absolute magnitude grows via
+     bootstrapping (0.7% at step 5000, 0.25-0.29% by step 8000, on both gamma values alike).
+     Training the *same* architecture on an 11x smaller dataset (1 file, 360K transitions, vs.
+     10 files, 3.98M) at the *same* step counts shows 7-10x higher relative sensitivity at every
+     matching checkpoint (e.g. 27.3% vs. 2.2% at step 400; 2.2% vs. 0.25% at step 8000). Since
+     the only variable that produced a large, consistent effect was effective epoch count (steps
+     per unit of data), not gamma, reward composition, or calibration, the diagnosis is:
+     **the standard 100,000-step training budget represents under two effective passes over a
+     full fold's multi-million-row dataset -- nowhere near enough for the network to learn the
+     comparatively subtle, secondary action-dependent signal before gradient descent has already
+     spent its capacity fitting the larger, easier, state-driven component of the reward.** This
+     is consistent with every full-scale CQL/Cal-QL run in this project's entire history (dating
+     back well before this session) showing the same flat-actor signature regardless of what
+     else was changed -- none of them were ever given enough effective epochs to have a real
+     chance at this.
+   - **Concrete next step, not yet run**: test whether a much larger effective-epoch count (many
+     more gradient steps relative to dataset size -- either substantially more steps on the full
+     data, or the same/larger step budget on a deliberately smaller, curated data slice) lets the
+     critic actually learn the action-dependent signal, judged via the same validated
+     `critic_sensitivity_check.py`/`sign_flip_check.py` methodology, not loss magnitude. This is
+     a real GPU-time commitment (likely several hours at minimum) and has not been launched
+     without checking in first, given how much compute the four ruled-out hypotheses above
+     already consumed tonight.
 
 ## Reproducing this project
 
