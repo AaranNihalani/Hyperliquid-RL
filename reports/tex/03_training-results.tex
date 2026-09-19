@@ -383,4 +383,30 @@ A systematic audit of the data and training pipeline, carried out after the resu
 
 \textbf{What survives.} The curated-subset premise was re-tested with a leave-one-day-out design, choosing the top-profit, long-lifetime group from two days and measuring the inventory skew on the third. The group's skew (mean reservation offset in the two lowest inventory deciles minus the two highest) is $+30.8$, $+22.1$ and $+26.2$\,bps on the three held-out days, against random-group null means of $+5$ to $+7.5$\,bps (standard deviation 3 to 4\,bps, $p<0.0005$ each), so the signal is not an artefact of selecting on outcome. A separate structural finding also stands: reward in logged data is nearly independent of the agent's own action (fills occur on 0.04 to 0.14\% of ticks, and holding PnL is 94 to 97\% of reward variance on BTC and ETH), because the consequences of quotes the logged market maker did not post are not recorded.
 
+\section{Time-Travel Replica}
+\label{sec:timetravel}
+
+To test whether the difficulty of learning market making from historical data comes from inconsistent use of that data, the method of Ragel and Challet (2024, ``Consistent time travel for realistic interactions with historical data'') was replicated on Hyperliquid. The agent is a tabular $\epsilon$-greedy Q-learner (learning rate 0.001, discount 0.97, exploration decaying from 0.2 by a factor 0.9999 per update, 15{,}000 training updates, 48 agents per training day with independent random initialisation). Its state is the sign of the top-of-book volume imbalance, the spread in ticks (1 to 4 or more) and the sign of its inventory; its five actions place a one-lot order at the best or second-best price on each side, or liquidate the inventory. Rewards accumulate between agent updates (inventory revaluation plus execution against the mid), using the paper's three fill rules, with a maximum inventory of ten lots. In \emph{jump} mode, after an action the historical time index moves to a random moment (at least 10 events away) with the same imbalance sign and spread whose next 20 events contain the effective events the action would cause; in \emph{sequential} mode the data is replayed in order. Event streams are built from \texttt{book\_diffs} and trades for the top two levels (10 to 14 million events per day, with no crossed events), for 2025-12-08 to 12-11, at agent update latencies of 1.0 and 0.25 seconds.
+
+Table~\ref{tab:timetravel} reports the average gain per update on the out-of-sample day (2025-12-11) for the four train/test combinations of the paper's Table 1, in lot-ticks per update. The result is a null. Every entry lies between $-0.03$ and $0.00$: fixed quoting policies have negative expected reward at these latencies on all three coins, and the trained agents learn to sit in the liquidate action, that is, to stay out of the market. Jump-trained agents are marginally less negative than sequentially trained ones at 1.0\,s on BTC and SOL, the direction reported in the paper, but the difference is at most 0.01 lot-ticks per update and is not distinguishable in this design. The replica does not reproduce the paper's profitable market maker on Hyperliquid, and it does not separate a real property of the market (adverse selection at these latencies without fast hedging) from a limitation of the fill model.
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{@{}llrrrr@{}}
+\toprule
+\textbf{Coin} & \textbf{Latency} & \textbf{jump$\to$jump} & \textbf{seq$\to$jump} & \textbf{seq$\to$seq} & \textbf{jump$\to$seq} \\
+\midrule
+BTC & 1.0\,s & $-0.02$ & $-0.03$ & $-0.02$ & $-0.02$ \\
+BTC & 0.25\,s & $-0.01$ & $-0.01$ & $-0.01$ & $-0.01$ \\
+ETH & 1.0\,s & $-0.02$ & $-0.02$ & $-0.02$ & $-0.02$ \\
+ETH & 0.25\,s & $-0.01$ & $-0.01$ & $-0.01$ & $-0.01$ \\
+SOL & 1.0\,s & $-0.01$ & $-0.02$ & $-0.02$ & $-0.01$ \\
+SOL & 0.25\,s & $0.00$ & $-0.01$ & $-0.01$ & $-0.01$ \\
+\bottomrule
+\end{tabular}
+\caption{Average gain per agent update on 2025-12-11 (lot-ticks; one unit is \$0.01 for BTC), by training and test dynamics. Standard errors are below 0.005 in every cell.}
+\label{tab:timetravel}
+\end{table}
+
 \end{document}
