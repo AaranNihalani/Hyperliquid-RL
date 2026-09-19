@@ -70,7 +70,9 @@ OUT_CSV = 'as_benchmark_results_trailing.csv' if ARGS.trailing_sigma else 'as_be
 # BTC $90.50 (was $58 under the old 507-candidate/top-3% set), ETH $2.85 (was $2.30), SOL $0.17
 # (was $0.11) -- all higher, since the tighter candidate set drops noisier, tighter-quoting
 # addresses that pulled the old median down.
-ETA = {'BTC': 2.666280e-05, 'ETH': 3.281289e-04, 'SOL': 9.761214e-03}
+# ETH recalibrated to the corrected episode corpus' calibration-day median ($4.60, was $2.85 from the original quote
+# reconstruction; sigma and k unchanged): eta 3.281e-4 -> 5.918e-4. BTC ($90.00 vs $90.50) and SOL ($0.16 vs $0.17) agree.
+ETA = {'BTC': 2.666280e-05, 'ETH': 5.917645e-04, 'SOL': 9.761214e-03}
 LOT_SIZES = {'BTC': 0.01, 'ETH': 0.1, 'SOL': 2.0}  # roughly comparable notional per coin
 
 
