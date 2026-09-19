@@ -131,15 +131,14 @@ encoder:
   # CNN/self-attention order-book encoder, pretrained separately from the RL agent (Report 02
   # Section 4; Report 03 Section 2). Self-supervised task: predict short-horizon mid-price
   # movement direction from the current LOB window, no manual labels needed.
-  lob_snapshots_dir: data/processed/lob_snapshots_highfreq
+  lob_snapshots_dir: data/processed/lob_snapshots_highfreq_v2   # corrected reconstruction (no crossed books); the old highfreq dir is corrupt (Report 03 Sec 3.15)
   pretrain_days: ["2025-12-01", "2025-12-02", "2025-12-03", "2025-12-04",
-                  "2025-12-06", "2025-12-07", "2025-12-13", "2025-12-14",
-                  "2025-12-20", "2025-12-21", "2025-12-24", "2025-12-25",
-                  "2025-12-27", "2025-12-28", "2025-12-30"]
-                                   # Extended beyond the original 4 training days with weekend/
-                                   # festival days outside the RL-relevant 19-day universe (Report
-                                   # 03 Section 2) -- these were never allocated to RL-train/test,
-                                   # so this doesn't touch that leakage boundary.
+                  "2025-12-06", "2025-12-07"]
+                                   # Causal set for fold 5: only days BEFORE the fold's training
+                                   # window (2025-12-08..10) and test day, so the encoder has no
+                                   # exposure to any later market regime. (The earlier 15-day set
+                                   # included days up to 2025-12-30, after every RL test day up to
+                                   # 12-29; an audit flagged that as temporal leakage.)
   val_days: ["2025-12-05"]        # Held out, unchanged by the training-set extension above, for
                                    # a clean before/after comparison.
   threshold_reference_days: ["2025-12-01", "2025-12-02", "2025-12-03", "2025-12-04"]
