@@ -11,6 +11,7 @@ import numpy as np
 B1P, B1M, B2P, B2M, S1P, S1M, S2P, S2M, SPU, SPD = [1 << i for i in range(10)]
 TNEXT = 20
 MIN_SEP = 10          # exclude candidates closer than 10 events to the current index
+SP_CAP = 40           # spreads >= 40 ticks share one bucket (pathological, rare)
 
 
 def popcount(x):
@@ -73,7 +74,7 @@ class Day:
         self.idx_max = int(np.searchsorted(self.t, self.t[-1] - int(l_max_s * 1e9)) - tnext - 2)
         self.groups = {}
         idx = np.arange(0, self.idx_max, dtype=np.int32)
-        key_s = np.clip(self.spread[:self.idx_max], 0, 20)
+        key_s = np.clip(self.spread[:self.idx_max], 0, SP_CAP)
         for i_ in (-1, 0, 1):
             for s_ in np.unique(key_s):
                 m = (self.I[:self.idx_max] == i_) & (key_s == s_)
@@ -101,7 +102,7 @@ class Day:
         arr = self._cache.get(key)
         if arr is None:
             parts = []
-            for s2 in self._spreads_allowed(min(s, 20), dsig_ticks):
+            for s2 in self._spreads_allowed(min(s, SP_CAP), dsig_ticks):
                 g = self.groups.get((I, s2))
                 if g is None:
                     continue
@@ -116,7 +117,7 @@ class Day:
         Rejection-samples the base (I,spread) dictionary; falls back to the materialised
         intersection (cached) when the acceptance rate is small."""
         I = int(self.I[j]); s = int(self.spread[j])
-        sp = self._spreads_allowed(min(s, 20), dsig_ticks)
+        sp = self._spreads_allowed(min(s, SP_CAP), dsig_ticks)
         if len(sp) == 1:
             base = self.groups.get((I, sp[0]))
             if base is None or len(base) == 0:

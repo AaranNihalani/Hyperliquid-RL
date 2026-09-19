@@ -100,7 +100,7 @@ def test_jump_consistency(day):
             continue
         found += 1
         assert d.I[tp] == d.I[j]                                     # imbalance sign
-        assert abs(int(d.spread[tp]) - int(d.spread[j])) < 0.3       # spread within delta_sigma_max
+        assert abs(min(int(d.spread[tp]), 40) - min(int(d.spread[j]), 40)) < 0.3   # spread within delta_sigma_max
         assert abs(tp - j) >= MIN_SEP
         win = np.bitwise_or.reduce(d.bits[tp + 1: tp + 1 + d.tnext]) if d.tnext else 0
         assert (int(win) & req) == req                               # effective events reproduced
@@ -120,7 +120,7 @@ def test_candidate_set_matches_bruteforce(day):
         arr = set(d.candidates_array(int(d.I[j]), int(d.spread[j]), req, 0.3).tolist())
         brute = set()
         for e in range(0, d.idx_max):
-            if d.I[e] == d.I[j] and d.spread[e] == d.spread[j] and (int(d.win[e]) & req) == req:
+            if d.I[e] == d.I[j] and min(d.spread[e], 40) == min(d.spread[j], 40) and (int(d.win[e]) & req) == req:
                 brute.add(e)
             if e > 60000:
                 break
