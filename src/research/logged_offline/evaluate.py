@@ -10,6 +10,7 @@ from src.research.logged_offline.market import MarketDay, COINS, N_STATIC, slog
 from src.research.logged_offline.replay import ReplayCfg, rollout
 from src.research.logged_offline.scales import load_scales, to_actions
 from src.research.logged_offline import policies as P, data as Dd
+from src.research.logged_offline.bc import BCPolicy
 
 REPO = Path(__file__).resolve().parents[3]; RUNS = REPO / 'experiments/logged_offline/runs'
 FEES = (1.5, 0.0, -0.3)
@@ -38,7 +39,8 @@ def skew_D(inv, offset, chunk_id):
 def diagnostics(algo, D, scales, emb, seed=0, n_max=400000):
     real = np.flatnonzero(D['real'] > 0); rng = np.random.default_rng(seed)
     if len(real) > n_max: real = np.sort(rng.choice(real, n_max, replace=False))
-    obs = D['obs'][real]; assert_scaled_inputs_sane(algo, obs[:20000])
+    obs = D['obs'][real]
+    if hasattr(algo, 'predict_value'): assert_scaled_inputs_sane(algo, obs[:20000])
     A = np.clip(algo.predict(obs), 0, 1); cid = D['coin_id'][real]; inv = D['inv_lots'][real]
     mb = np.array([scales[c][0] for c in COINS])[cid]; ms = np.array([scales[c][1] for c in COINS])[cid]
     pred_off = -np.sign(inv) * A[:, 0] * mb                      # replay parameterisation: flat -> 0
@@ -60,12 +62,14 @@ def diagnostics(algo, D, scales, emb, seed=0, n_max=400000):
     for ci, c in enumerate(COINS):
         s = sel[D['coin_id'][sel] == ci]; o0 = D['obs'][s]; mbc, msc = scales[c]; rows = []
         for q in range(-10, 11):
-            o = o0.copy(); o[:, INV_COL] = slog(float(q)); assert_scaled_inputs_sane(algo, o[:2000])
+            o = o0.copy(); o[:, INV_COL] = slog(float(q))
+            if hasattr(algo, 'predict_value'): assert_scaled_inputs_sane(algo, o[:2000])
             a = np.clip(algo.predict(o), 0, 1); rows.append((q, float(a[:, 0].mean()), float(a[:, 1].mean())))
         q_, a1, a2 = map(np.array, zip(*rows)); off = -np.sign(q_) * a1 * mbc
         sweep[c] = dict(A1=a1.round(3).tolist(), A2=a2.round(3).tolist(), offset_bps_at_minus10_minus_plus10=float(off[0] - off[-1]),
                         A1_spearman_vs_abs_inv=float(spearmanr(np.abs(q_), a1)[0]), A1_nondecreasing_in_abs_inv=bool(all(np.diff(a1[10:]) >= -1e-3) and all(np.diff(a1[:11][::-1]) >= -1e-3)))
     out['inventory_sweep'] = sweep
+    if not hasattr(algo, 'predict_value'): return out
     # critic action sensitivity on 2000 real states
     s = rng.choice(real, 2000, replace=False); o = D['obs'][s]; g = np.linspace(0, 1, 11); Q = np.zeros((len(s), 11, 11))
     for i, a1 in enumerate(g):
@@ -74,6 +78,23 @@ def diagnostics(algo, D, scales, emb, seed=0, n_max=400000):
     out['q_sensitivity'] = dict(Q_mean=float(Q.mean()), Q_max=float(Q.max()), Q_min=float(Q.min()), Q_std_over_states=float(sd),
                                 range_A1_over_std=float((Q.max(1) - Q.min(1)).mean() / sd), range_A2_over_std=float((Q.max(2) - Q.min(2)).mean() / sd),
                                 mean_Q_by_A1=Q.mean((0, 2)).round(3).tolist(), mean_Q_by_A2=Q.mean((0, 1)).round(3).tolist())
+    return out
+
+
+def real_mm_metrics(D, T=300):
+    """Replay-equivalent metrics of the REAL market makers on the validation day: per FULL 300-decision chunk, USD PnL
+    (trading+holding raw, marked to mid; NOT liquidated at the end, real inventory is not flat at the start), fills (ticks with a fill),
+    inventory std (lots), under the three fee scenarios (fee on filled notional)."""
+    r = D['real'] > 0; cid = D['chunk_id']; out = {}
+    n = cid.max() + 1; ln = np.bincount(cid[r], minlength=n); full = ln == T
+    for ci, c in list(enumerate(COINS)) + [(None, 'ALL')]:
+        cm = np.zeros(n, bool); cm[np.unique(cid[r & ((D['coin_id'] == ci) if ci is not None else True)])] = True; cm &= full
+        m = r & cm[cid]; o = {}
+        for fee in FEES:
+            pnl = np.bincount(cid[m], (D['tr_usd'] + D['ho_usd'] - fee / 1e4 * D['notional_usd'])[m], minlength=n)[cm]
+            o[f'pnl_usd_fee{fee}'] = boot(pnl)
+        o['fills_per_chunk'] = float(np.bincount(cid[m], D['fill'][m], minlength=n)[cm].mean()); o['inv_std_lots'] = float(D['inv1_lots'][m].std()); o['n_chunks'] = int(cm.sum())
+        o['mean_spread_bps'] = float(D['spread_bps'][m].mean()); out[c] = o
     return out
 
 
@@ -88,21 +109,22 @@ def backtest(algos, meta, day, episodes, seed=123):
         md = MarketDay(coin, day); st = md.episode_starts_nonoverlap(episodes, rng)
         if any(v[2] for v in algos.values()): md.load_emb()
         r = {}
+        ir = np.random.default_rng(seed + 7 + COINS.index(coin)); inv0 = np.where(ir.random(len(st)) < 0.6, ir.integers(-5, 6, len(st)), 0).astype(float)   # 60% start with U{-5..5} lots
         grid = [(d, s) for d in (0.0, 2.0) for s in (0.1, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0)]
         for fee in FEES:
             per = {}
             for n, (al, sc, emb) in algos.items():
                 cfg = ReplayCfg(max_bps=sc, fee_bps=fee)
-                o = rollout(md, st, learned(al), cfg, keep=False, emb=emb)
+                o = rollout(md, st, learned(al), cfg, keep=False, emb=emb, inv0=inv0)
                 per[n] = o
-            cfg0 = ReplayCfg(max_bps=next(iter(algos.values()))[1], fee_bps=fee)     # baselines: scales only define the A<->bps map
-            base = {'random': rollout(md, st, P.random_policy(np.random.default_rng(1)), cfg0, keep=False),
-                    'AS(g=.5,k=.5)': rollout(md, st, P.as_policy(.5, .5), cfg0, keep=False), 'AS(g=2,k=1)': rollout(md, st, P.as_policy(2, 1), cfg0, keep=False)}
-            gr = {f'const(delta={d},spread={s}bps)': rollout(md, st, P.const_bps(d, s), cfg0, keep=False) for d, s in grid}
+            cfg0 = ReplayCfg(max_bps={c: (20.0, 40.0) for c in COINS}, fee_bps=fee)     # baselines are defined in bps; fixed wide map so they do not depend on the model's scales
+            base = {'random': rollout(md, st, P.random_policy(np.random.default_rng(1)), cfg0, keep=False, inv0=inv0),
+                    'AS(g=.5,k=.5)': rollout(md, st, P.as_policy(.5, .5), cfg0, keep=False, inv0=inv0), 'AS(g=2,k=1)': rollout(md, st, P.as_policy(2, 1), cfg0, keep=False, inv0=inv0)}
+            gr = {f'const(delta={d},spread={s}bps)': rollout(md, st, P.const_bps(d, s), cfg0, keep=False, inv0=inv0) for d, s in grid}
             bestk = max(gr, key=lambda k: gr[k]['rew'].sum(1).mean()); base['best_const_hindsight=' + bestk] = gr[bestk]
             allo = {**per, **base}; Rs = {k: v['rew'].sum(1) for k, v in allo.items()}
             r[f'fee{fee}'] = dict(R={k: boot(v) for k, v in Rs.items()}, pnl_usd={k: boot(v['pnl_usd'].sum(1)) for k, v in allo.items()},
-                                  fills={k: float(v['nfill'].sum(1).mean()) for k, v in allo.items()}, mean_abs_inv={k: float(np.abs(v['inv_end']).mean()) for k, v in allo.items()},
+                                  fills={k: float(v['nfill'].sum(1).mean()) for k, v in allo.items()}, mean_abs_inv={k: float(np.abs(v['inv_end']).mean()) for k, v in allo.items()}, inv_std={k: float(v['inv_end'].std()) for k, v in allo.items()},
                                   mean_spread_bps={k: float(v['spread_bps_q'].mean()) for k, v in allo.items()},
                                   paired_R={n: {k: paired(Rs[n], Rs[k]) for k in base} for n in per})
             r[f'fee{fee}']['Rs'] = {n: Rs[n].tolist() for n in per} if fee == 0.0 else None
@@ -120,12 +142,14 @@ def main():
     algos = {}; res = {'runs': {}}
     for n in a.runs:
         meta = json.load(open(RUNS / n / 'meta.json'))['args']; sc = load_scales(meta['scales']); emb = bool(meta.get('emb'))
-        algos[n] = (d3rlpy.load_learnable(str(RUNS / n / 'policy_final.d3'), device='cuda:0'), sc, emb); res['runs'][n] = meta
+        pol = BCPolicy(str(RUNS / n / 'bc.pt')) if (RUNS / n / 'bc.pt').exists() else d3rlpy.load_learnable(str(RUNS / n / 'policy_final.d3'), device='cuda:0')
+        algos[n] = (pol, sc, emb); res['runs'][n] = meta
     for n, (al, sc, emb) in algos.items():
         td = a.test_data or res['runs'][n]['data'].replace('_train_', '_test_')
         D = Dd.load(td, sc, emb=emb, fee_bps=0.0)
         res.setdefault('diag', {})[n] = diagnostics(al, D, sc, emb)
         d = res['diag'][n]['ALL']; print(n, 'diag ALL', {k: d[k] for k in ('corr_A2', 'corr_A1_nonflat', 'D_pred_bps', 'D_real_bps')}, flush=True)
+    res['real_mm'] = real_mm_metrics(Dd.load(a.test_data or res['runs'][a.runs[0]]['data'].replace('_train_', '_test_'), algos[a.runs[0]][1]))
     res['backtest'] = backtest(algos, None, a.day, a.episodes)
     Path(a.out).parent.mkdir(parents=True, exist_ok=True); json.dump(res, open(a.out, 'w'), indent=1)
 

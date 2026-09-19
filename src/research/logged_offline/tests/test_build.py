@@ -88,3 +88,14 @@ def test_balance_mask_caps_address_share():
     share = np.bincount(kept, minlength=8) / len(kept)
     assert share.max() <= 0.25 + 1e-9 and share[0] > share[1]
     keep_ch = np.unique(D['chunk_id'][m]); assert all((D['chunk_id'][m] == c).sum() == 31 for c in keep_ch[:5])   # whole chunks only
+
+
+def test_tight_selection():
+    from src.research.logged_offline import selection as S
+    half = np.array([1.0, 1.0, 3.0, 1.0, 1.0]); resv = np.array([0.5, -1.5, 0.0, 0.0, 0.0]); two = np.array([1, 1, 1, 1, 0], bool)
+    # bid_dist = half-resv, ask_dist = half+resv: row0 (0.5,1.5) tight; row1 (2.5,-0.5)->bid 2.5 no; row2 3,3 no; row3 (1,1) yes; row4 one-sided no
+    assert S.tight_mask(half, resv, two).tolist() == [True, False, False, True, False]
+    df = pd.DataFrame(dict(address=['a', 'b', 'c'], coin=['BTC'] * 3, rows=[100, 100, 100], tight_rows=[30, 10, 9]))
+    df['share'] = df.tight_rows / df.rows
+    assert S.select_tight(None, .25, shares=df).address.tolist() == ['a']
+    assert S.select_tight(None, .10, shares=df).address.tolist() == ['a', 'b']

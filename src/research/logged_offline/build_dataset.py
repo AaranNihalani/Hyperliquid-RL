@@ -31,6 +31,9 @@ NAMES = ['obs', 'terminals', 'timeouts', 'real', 'inv_lots', 'inv1_lots', 'mid0'
 
 
 def addr_set(variant):
+    if variant.startswith('tight'):
+        t = pd.read_csv(REPO / f'experiments/logged_offline/selection/{variant}.csv')
+        return set(zip(t.address, t.coin))
     c = pd.read_csv(LABELS)
     if variant == 'curated':
         c = c[(c.profit_tercile == 'top') & (c.lifetime_tercile == 'long')]
@@ -92,7 +95,7 @@ def process(args):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--variant', choices=['curated', 'all'], required=True)
+    ap.add_argument('--variant', choices=['curated', 'all', 'tight25', 'tight10'], required=True)
     ap.add_argument('--days', nargs='+', required=True); ap.add_argument('--out', required=True)
     ap.add_argument('--chunk-len', type=int, default=300); ap.add_argument('--emb', action='store_true')
     ap.add_argument('--workers', type=int, default=6)
