@@ -22,6 +22,7 @@ import time
 from pathlib import Path
 
 import numpy as np
+from scipy.stats import rankdata
 import pandas as pd
 import d3rlpy
 
@@ -70,6 +71,9 @@ def main():
 
     manifest = pd.read_parquet(MANIFEST)
     rows = manifest[(manifest['fold_id'] == args.fold) & (manifest['split'] == 'train')]
+    # shuffle so the first max_files span coins/days/hours (manifest order is coin-by-day-by-hour,
+    # so taking the head would sample only the first day's BTC/ETH)
+    rows = rows.sample(frac=1.0, random_state=42)
 
     resv_sum = np.zeros(N_BINS)
     resv_n = np.zeros(N_BINS, dtype=np.int64)
@@ -102,9 +106,11 @@ def main():
                 continue
             inv = ep['inventory'].to_numpy()
             n_ep = len(inv)
-            order = np.argsort(inv, kind='mergesort')
-            ranks = np.empty(n_ep, dtype=np.float64)
-            ranks[order] = np.arange(n_ep) / max(n_ep - 1, 1) * 100.0
+            if np.ptp(inv) == 0:
+                continue  # constant inventory has no inventory variation to condition on; a stable
+                          # argsort would rank its ties by time and smear time-of-hour effects across bins
+            # average ranks: tied inventory values share one rank instead of being ordered by time
+            ranks = (rankdata(inv, method='average') - 1) / max(n_ep - 1, 1) * 100.0
             bins = np.clip((ranks / (100.0 / N_BINS)).astype(int), 0, N_BINS - 1)
 
             if args.agent == 'secondary':

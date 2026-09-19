@@ -36,6 +36,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from scipy.stats import rankdata
 
 REPO = Path(__file__).resolve().parent.parent.parent.parent
 sys.path.insert(0, str(REPO))
@@ -66,11 +67,10 @@ def accumulate(acc, inventory: np.ndarray, quote_state: np.ndarray, reservation_
     """inventory/quote_state/reservation_offset: 1D arrays for ONE (address, coin, hour) episode.
     Bins by this episode's own inventory percentile rank (0-100)."""
     n = len(inventory)
-    if n < 10:
-        return
-    order = np.argsort(inventory, kind='mergesort')
-    ranks = np.empty(n, dtype=np.float64)
-    ranks[order] = np.arange(n) / max(n - 1, 1) * 100.0
+    if n < 10 or np.ptp(inventory) == 0:
+        return  # a constant-inventory episode carries no inventory variation (and a stable sort
+                # would order its ties by time, smearing time-of-hour effects across all bins)
+    ranks = (rankdata(inventory, method='average') - 1) / max(n - 1, 1) * 100.0
     bins = np.clip((ranks / (100.0 / N_BINS)).astype(int), 0, N_BINS - 1)
 
     for b in range(N_BINS):
