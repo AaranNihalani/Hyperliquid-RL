@@ -80,20 +80,33 @@
 \end{center}
 \vspace{0.4em}\hrule\vspace{0.8em}
 
-\section{Motivation}
+\section{Introduction}
 \label{sec:motivation}
 
-Report 02 specified an offline reinforcement-learning design for market making on Hyperliquid, grounded in Report 01's measured order-flow structure and Report 00's identified market-maker population. This report records what happened when that design was executed. It pretrains the order-book encoder on which the primary state design depends and reports a systematic audit of the data and training pipeline, which found defects that invalidate the first full-scale training results, together with the corrections made. It then replicates the time-consistent replay method of Ragel and Challet, and sets out the corrected offline training and evaluation protocol. The original investigation is retained in Appendix~\ref{app:earlier} as a record of the reasoning and the diagnostics; its numerical results are superseded by the audit.
+Report 02 specified an offline reinforcement-learning design for market making on Hyperliquid, grounded in Report 01's measured order-flow structure and Report 00's identified market-maker population. This report validates the data and training pipeline that implements that design and sets out its evaluation. It documents the corrected order-book and episode corpora (Section~\ref{sec:foundations}), the order-book encoder pretrained on them (Section~\ref{sec:pretraining}), and an independent verification of the pipeline, including the defects that verification found and their corrections (Section~\ref{sec:audit}). It then reports a replication of the time-consistent replay method of Ragel and Challet (Section~\ref{sec:timetravel}), the training and evaluation protocol (Section~\ref{sec:protocol}), and the limitations that qualify the results (Section~\ref{sec:limitations}). Training results obtained before the corrections are not reported, because they rest on inputs that the verification showed to be invalid.
+
+\section{Data Foundations}
+\label{sec:foundations}
+
+\subsection{Order-book reconstruction}
+\label{sec:lob-rebuild}
+
+The encoder and the state features need one-second snapshots of the ten best price levels on each side. \texttt{book\_diffs} carries no per-row timestamp, and its \texttt{remove} events carry no size and occasionally never fire for a level swept by a large incoming order, so a reconstruction that follows the events literally leaves stale resting orders in the book. The first one-second reconstruction applied a trade-based sweep of stale orders at interpolated row times, which put the sweeps at the wrong moments: 0.5\% of BTC, 10\% of ETH and 30\% of SOL snapshots had a best bid at or above the best ask, and BTC's median spread was 15 to 23 ticks. The corrected reconstruction anchors book rows in time through the trade feed (each trade names its maker order, and the row that consumes that order is pinned to the trade's timestamp) and removes stale opposite-side orders whenever a new order would cross them, after a three-hour warm-up. On all 90 day-coin files there are no crossed snapshots, the median and 95th-percentile spread are one tick on every coin (BTC 0.11\,bps, ETH 0.31\,bps, SOL 0.75\,bps, the tick sizes), and 93 to 97\% of real trades print inside the reconstructed bid and ask to within one tick. There is no ground-truth book to compare against, so these checks establish internal consistency rather than exact agreement with the exchange, and the uncross rule remains an assumption (Section~\ref{sec:limitations}).
+
+\subsection{Episode corpus}
+\label{sec:corpus}
+
+The logged market-maker corpus is rebuilt at one-second resolution, one file per (date, coin, hour) with one row per address and tick, storing raw quantities only: the corrected book mid, own best bid and ask with sizes, the reservation offset and half-spread in basis points (unfloored), fill sizes and prices, inventory in coin units (reset each hour) and raw trading and holding PnL. Every feature at tick $t$ uses only data up to $t$: a brute-force test that corrupts trades up to 60 seconds after each of 60 sampled ticks changes the original volatility feature at 56 of them and the original one-second price at 23, and changes the new volatility feature at none. Own quotes are rebuilt exactly from timestamped order events (opens, updates, cancels and fills), excluding immediate-or-cancel orders, whose unfilled remainder is cancelled without a status event and previously left stale asks. On 2025-12-11 the quote is two-sided on 65 to 77\% of ticks depending on the coin (the original corpus reported almost 100\%), the median half-spread is 5.0, 7.2 and 6.0\,bps for BTC, ETH and SOL, own quoted size does not exceed the snapshot's level size on 98 to 99\% of ticks, and fills occur on 0.5 to 1.2\% of ticks. Cumulative inventory matches the exchange's trade records: for the largest SOL position (hour 21) it is $-16{,}276.34$ against $-16{,}276.44$, the 0.10 gap being one fill in the last second before the hour boundary. Ten unit tests cover the no-lookahead property, the quote reconstruction on a hand-checked address-hour, the inventory identity and the PnL identity.
 
 \section{Order-Book Encoder Pretraining}
 \label{sec:pretraining}
 
-Report 02's primary state design (Section 4) calls for a CNN/self-attention encoder over the raw order book, following the Attn-LOB architecture of Guo, Lin and Huang (2023) that AMM-ORL also uses: a multi-scale convolutional block feeding a multi-head self-attention layer over a window of recent snapshots, and producing a 64-dimensional embedding per tick. The encoder is pretrained on a self-supervised task, predicting the direction of the mid-price (down, flat or up) over a short horizon from a window of one-second order-book snapshots. Labels use a per-coin absolute return threshold, the loss uses inverse-frequency class weights, and model selection uses validation balanced accuracy, which cannot be inflated by predicting the majority class. The window and horizon (28 and 5 seconds) were derived from the mid-price return autocorrelation at one-second resolution, whose lag-one value of about $-0.47$ decays to insignificance within 3 to 8 seconds, and the encoder sees the full ten-level book rather than prices alone. The pretraining corpus was later found to be corrupt and was rebuilt (Section~\ref{sec:audit}); Section~\ref{sec:encoder-v2} reports the encoder on the corrected book, which is the one carried forward, and Section~\ref{sec:encoder-original} records the original pretraining and architecture comparison.
+Report 02's primary state design calls for a CNN/self-attention encoder over the raw order book, following the Attn-LOB architecture of Guo, Lin and Huang (2023) that AMM-ORL also uses: a multi-scale convolutional block feeding a multi-head self-attention layer over a window of recent snapshots, and producing a 64-dimensional embedding per tick. The encoder is pretrained on a self-supervised task, predicting the direction of the mid-price (down, flat or up) over a short horizon from a window of one-second snapshots. Labels use a per-coin absolute return threshold, the loss uses inverse-frequency class weights, and model selection uses validation balanced accuracy, which cannot be inflated by predicting the majority class. The window and horizon (28 and 5 seconds) were derived from the mid-price return autocorrelation at one-second resolution, whose lag-one value of about $-0.47$ decays to insignificance within 3 to 8 seconds, and the encoder sees the full ten-level book rather than prices alone. The architecture was checked layer for layer against Attn-LOB's public implementation and matches its parameter count (176{,}320); Report 02, Section 5.1 describes it.
 
 \subsection{Pretraining on the corrected order book}
 \label{sec:encoder-v2}
 
-The encoder is pretrained on the corrected reconstruction (Section~\ref{sec:audit}), with pretraining days restricted to 2025-12-01 to 12-04, 12-06 and 12-07 and validation on 12-05, all before the first RL training day used here. The pooled dataset has 1{,}554{,}624 training and 259{,}104 validation windows over the three coins (window 28\,s, horizon 5\,s, class shares 18/64/18\%), with per-coin label thresholds of $0.97$, $1.32$ and $1.36\times10^{-4}$ fixed from the first four days.
+The encoder is pretrained on the corrected reconstruction (Section~\ref{sec:lob-rebuild}), with pretraining days restricted to 2025-12-01 to 12-04, 12-06 and 12-07 and validation on 12-05, all before the first RL training day used here. The pooled dataset has 1{,}554{,}624 training and 259{,}104 validation windows over the three coins (window 28\,s, horizon 5\,s, class shares 18/64/18\%), with per-coin label thresholds of $0.97$, $1.32$ and $1.36\times10^{-4}$ fixed from the first four days.
 
 Three input normalizations were compared on the corrected book. (i) Attn-LOB's own scheme (z-score on prices, absolute-maximum normalization on volumes) leaves the network at chance: validation loss stays at $\ln 3$ and balanced accuracy at 0.333 for every epoch observed. On the corrected book the spread is always one tick, so the price channels carry almost no information, while the volume maximum (463.95 for BTC, 6{,}078 for ETH, 55{,}011 for SOL) is set by a single outlier level and compresses typical sizes to about 0.005 of the input range. (ii) Using the 99.9th percentile of level sizes as the normalizing maximum recovers a best validation balanced accuracy of \textbf{60.52\%} (epoch 9, early-stopped at epoch 14; per-class recall down 63.0\%, flat 57.7\%, up 60.8\%). (iii) Log-scaled, z-scored sizes reach 60.06\% (epoch 4, stopped at epoch 9). Variant (ii) is the closest to the paper and is adopted; the change from the absolute to a robust maximum is a deliberate deviation. As a data check, top-of-book volume imbalance on BTC 2025-12-03 correlates 0.35 with the five-second forward return on the corrected snapshots, against 0.15 on the corrupt ones, so the corrected book is not less informative, while the lag-one autocorrelation of one-second mid returns changes from $-0.45$ (the signature of stale-order bid-ask bounce) to $+0.23$.
 
@@ -104,66 +117,12 @@ Three input normalizations were compared on the corrected book. (i) Attn-LOB's o
 \label{fig:encoder-v2}
 \end{figure}
 
-The earlier 66 to 67\% is therefore not evidence of a stronger signal. It is most plausibly the price structure of the corrupt book (spreads of tens of ticks and wide gaps between levels), which does not exist in the real, tight book, and the 60.5\% obtained here is the honest level of short-horizon predictability that the encoder extracts from the corrected order book. This inference is consistent with the checks above but was not isolated by a controlled ablation.
+The 60.5\% obtained here is the level of short-horizon predictability that the encoder extracts from the corrected order book; an earlier version trained on the uncorrected snapshots reported 67\%, which the corrected data does not support and which is most plausibly the price structure of the stale, wide-spread book. This inference is consistent with the checks above but was not isolated by a controlled ablation.
 
-\subsection{Original pretraining and architecture comparison (superseded)}
-\label{sec:encoder-original}
-
-This subsection records the original pretraining and the architecture comparison, both carried out on the one-second snapshots that were later found to be corrupt. Their accuracies, including the 66.43\% and 67.20\% quoted below, are superseded by Section~\ref{sec:encoder-v2}.
-
-The order-book snapshot corpus is reconstructed at 1-second resolution: \texttt{book\_diffs} supports reconstructing the order book at arbitrary precision, and this project's own measured block time ($\sim$83--89ms, Report 00) is the natural timescale, matching the FastLOB-based event-driven reconstruction AMM-ORL's own encoder pipeline uses (a separate Guo et al.\ paper from the Attn-LOB architecture cited above), so the pretraining corpus should reflect genuine microstructure timing rather than a coarser convenience sampling. 1-second resolution is the measured practical ceiling for the full corpus: a profiled true-block-time rebuild extrapolates to 9--10 days wall-clock, against 1-second resolution's measured $\sim$1 hour per day-coin pair with parallelization.
-
-Moving to 1-second data required re-examining the window and horizon lengths rather than simply carrying over the old tick counts under a new meaning. The original window (28 ticks) and horizon (5 ticks) were sized to $\sim$14 minutes and $\sim$2.5 minutes respectively, matching Report 01's measured order-flow persistence horizon at the old 30-second resolution. That statistic, however, is an aggregate order-flow autocorrelation measure, not the right reference for a tick-level microstructure prediction task, so the window and horizon were re-derived directly from the new data instead. The mid-price log-return autocorrelation function at 1-second resolution shows a strong negative lag-1 autocorrelation ($\approx$$-0.47$ on all three coins, the classic bid-ask-bounce signature), decaying to statistical insignificance by 3 seconds (BTC, SOL) to 8 seconds (ETH), then briefly re-crossing the significance bound again around lag 30s on all three coins, a second, weaker effect that does not change the window/horizon design below since it already covers it. Short-term price predictability from returns alone is therefore concentrated within single-digit seconds at this resolution, in the same range as Attn-LOB's own real-time window and horizon once their event counts (T=50, k=10) are converted using an inter-event rate near the upper end of their own stated 60--150ms range ($\sim$7s and $\sim$1.4s respectively; the paper does not state a single real-time duration directly), despite this project's own window/horizon being derived independently from its own data rather than copied. The window and horizon tick counts (28, 5) were kept unchanged in absolute count, which at 1-second resolution now means a 28-second lookback and a 5-second horizon. This is generous relative to pure price-return memory, justified since the encoder sees the full order-book state rather than just past prices, and depth/imbalance can plausibly carry longer memory than price returns alone, while remaining well-matched to Attn-LOB's own scale.
-
-Pretraining uses a self-supervised task rather than RL reward: predicting short-horizon mid-price movement direction (down / flat / up) directly from the LOB window, the same task Attn-LOB itself pretrains on. Labels use an absolute threshold on forward return, following Attn-LOB's approach rather than a forced quantile split, with the threshold derived separately for each coin from that coin's own training-return distribution rather than Attn-LOB's own price-scale-specific value. At 1-second resolution the label distribution is more heavily skewed toward "flat" than at 30 seconds (76.0\% of training windows, 67.0\% of validation windows, up from 58\% at the old resolution), an expected consequence of finer time slicing capturing more genuinely uneventful ticks rather than a data problem. Training uses inverse-frequency class weighting in the loss, and model selection is done on validation balanced accuracy (the average of each class's own recall) rather than raw accuracy, since a model that simply always predicted "flat" could otherwise inflate raw accuracy without having learned anything. The majority-class-only baseline reaches 67.0\% raw accuracy on this validation set; the trained model's own raw accuracy (50--56\% across epochs, Figure~\ref{fig:encoder-curves}) sits \emph{below} that baseline throughout, precisely because it is not collapsing onto the majority class.
-
-Training data spans sixteen days at 1-second resolution: the original Report 02 reconstruction window (2025-12-01 through 12-05) plus eleven further days (the eight weekend days and three festival days excluded from the RL-relevant 19-day universe, Report 01 Section 5, never allocated to RL-train or test so pretraining on them touches no leakage boundary). Validation is a single held-out day throughout (2025-12-05, chronologically latest of the original window). Pooled across all three coins this gives \textbf{3,886,474 training windows and 259,101 validation windows}: roughly 30$\times$ denser than the same sixteen days gave at 30-second resolution (128,115 windows), and now within the same order of magnitude as Attn-LOB's own $\approx$5 million samples, rather than $\approx$39$\times$ smaller.
-
-One warm-up edge case needed fixing at this finer resolution: the fixed one-tick warm-up skip that sufficed at 30 seconds is not always enough for ETH/SOL's book to fully populate at 1-second granularity, so each day is now trimmed to its actual first fully-populated row instead.
-
-\begin{figure}[htbp]
-\centering
-\includegraphics[width=\linewidth]{01_encoder_pretrain_curves.png}
-\caption{Encoder pretraining on the 1-second-resolution, 16-day corpus, 15 epochs (early-stopped, no validation balanced-accuracy improvement for 5 epochs). Validation balanced accuracy plateaus by roughly epoch 8--10; validation raw accuracy stays below the 67.0\% majority-class baseline throughout, since the model is not collapsing onto "flat."}
-\label{fig:encoder-curves}
-\end{figure}
-
-Best validation balanced accuracy reaches \textbf{66.43\%} (epoch 10), against a 33.3\% chance level and with meaningful, if uneven, recall on every class: down 79.0\%, flat 44.6\%, up 75.6\%. The model resolves genuine directional moves considerably more reliably than it confirms "nothing is happening," the inverse of what raw accuracy alone would suggest and a direct consequence of the label distribution's own skew toward "flat" at this resolution. Attn-LOB's own published performance on the same three-class task is 70.2\% recall (76.6\% precision, 72.8\% F1), with DeepLOB, its strongest baseline, at 67.0\% recall. At 30-second resolution this project's encoder reached 43.6\% balanced accuracy, a 26.6-point gap against Attn-LOB; at 1-second resolution that gap closes to \textbf{3.8 points}, and the result now sits essentially level with DeepLOB. This is not a fully like-for-like comparison, since Guo et al.'s architecture is event-driven (a fixed count of order-book update events) rather than time-driven (fixed wall-clock ticks, the design used throughout this project), and their own per-class recall breakdown is not available to confirm whether they share the same "flat" weakness. Even so, the scale of improvement is real and substantial, and it lands almost entirely on the two most consequential factors: input resolution and, as a direct consequence, training-corpus density.
-
-The trained encoder, discarding the classification head used only for this pretraining task, is what downstream RL episode state embeds each tick's order-book context with. This raised a resolution mismatch that had to be resolved before that could work: RL episodes are built at 70ms ticks (genuine block-time resolution, since the RL agent is meant to replicate high-frequency traders), while this encoder was trained on 1-second-spaced input, roughly 14 RL ticks apart. Directly querying the encoder at 70ms would feed it out-of-distribution input; naively downsampling the RL environment's own state to 1-second would discard most of the fine-grained detail the 70ms episode reconstruction was built to capture. The resolution adopted, implemented and verified end-to-end (\texttt{src/agents/encoder\_bridge.py}), is to refresh the encoder's embedding once per second and hold it fixed across the intervening RL ticks, leaving the agent's own fast-moving state (inventory, quoted spread, time-in-episode) to update every 70ms as designed. This is justified by the same autocorrelation-decay finding above, since genuine order-book signal does not meaningfully change within a second at this market's scale, and is considerably cheaper than running the attention-based encoder fourteen times more often than necessary. It is a deliberate departure from Guo et al.'s single consistent event-driven cadence, made explicit here rather than left implicit. Doing so also surfaced a data-coverage gap: 1-second LOB snapshots did not originally exist for every day in the RL clean universe, and this is now checked directly against disk at call time (\texttt{src/agents/encoder\_bridge.py}'s \texttt{has\_1s\_lob}) rather than assumed from a fixed list, with the missing days' snapshots built out directly rather than worked around. 
-
-\subsubsection{Architecture comparison: the original design vs.\ an exact Attn-LOB replica}
-\label{sec:encoder-comparison}
-
-The encoder pretraining result above (66.43\% best validation balanced accuracy) was obtained with a design \emph{inspired by} Attn-LOB rather than an exact replica: a three-branch Inception-style convolutional block (kernel sizes 1, 3, 5) operating per-tick along the order-book level axis, followed by a full multi-head self-attention stack (\texttt{nn.TransformerEncoder}, 2 layers, 4 heads, every position attending to every other position), with a learned sinusoidal positional embedding added before attention. This design was not verified against Attn-LOB's own published architecture in detail at the time it was built.
-
-A direct comparison, obtained afterward by reading the paper's own Figure 1 and Section III-B3 together with their public reference implementation\footnote{\url{https://github.com/imTurkey/Market-Making-with-Deep-Reinforcement-Learning-from-Limit-Order-Books}, file \texttt{network/network.py}.} (linked directly from the paper itself), found the actual Attn-LOB architecture to differ in three material respects, not just hyperparameter values:
-
-\begin{itemize}
-  \item \textbf{Convolutional depth.} Attn-LOB's CNN alternates convolutions across the \emph{feature} axis (kernel $(1,2)$, $(1,5)$, $(1,4)$, progressively downsampling the 40 raw features to 1) with convolutions across the \emph{time} axis (kernel $(4,1)$, `same' padding, mixing four consecutive ticks at a time), nine conv layers in total, performing hierarchical spatiotemporal feature extraction before the Inception module is ever reached. The original design here did no such time-axis mixing in its convolutional stage at all; every tick was processed independently by the Inception block, with all temporal relationships deferred entirely to the attention layer afterward.
-  \item \textbf{Attention mechanism.} Attn-LOB uses a single \texttt{MultiHeadAttention} operation (10 heads, key dimension 16) in which only the \emph{last} timestep serves as the query, attending over the full window as key/value, a lighter, more targeted mechanism answering "what does the current moment need from the recent window" rather than a full self-attention stack. The original design used two stacked self-attention layers (4 heads) in which every position attends to every other position, a heavier mechanism with more parameters, plus a learned positional embedding Attn-LOB's own architecture does not use.
-  \item \textbf{Parameter count.} Attn-LOB's own reported total is 176,320 (Table I of the paper); the original design here has 106,432, a genuine, verifiable capacity gap consistent with the missing convolutional stages above.
-\end{itemize}
-
-The encoder was rebuilt to replicate Attn-LOB's architecture exactly, keeping this project's own window/horizon ($T=28$/horizon 5) unchanged: Attn-LOB's own $T=50$/horizon 10 are event counts on a different, event-by-event data feed rather than fixed-time ticks, so copying them directly would not mean the same thing on this project's 1-second-tick data. The rebuild was verified structurally before retraining, giving an exact parameter-count match to Attn-LOB's own reported 176,320 and a correct forward pass at both this project's own window length and Attn-LOB's original $T=50$.
-
-\textbf{Result: the exact replica performs worse, not better.} Retrained on the same task, data, and window/horizon as the original design, the exact Attn-LOB replica reaches \textbf{60.34\% best validation balanced accuracy} (epoch 8, early-stopped at epoch 13; per-class recall down/flat/up: 73.5\%/34.6\%/73.0\%), against the original design's 66.43\% (down/flat/up: 79.0\%/44.6\%/75.6\%). Both figures are well above chance (33.3\%) and the majority-class-only baseline (67.0\% raw accuracy, which balanced accuracy is specifically designed not to reward), but the more complex, published architecture is the worse performer here, by a real, non-trivial margin.
-
-This is reported as a genuine empirical finding, not a sign the replication is incorrect, since the structural verification above (exact parameter count, correct forward pass at two different window lengths) gives strong evidence the architecture itself was implemented faithfully. Three factors, none of them architecture bugs, are the more likely explanation, in decreasing order of suspicion:
-\begin{enumerate}
-  \item \textbf{A genuine, separate discrepancy in input normalization.} Attn-LOB's own Section III-B2 specifies z-score normalization for the price sequence and max-normalization for the volume sequence. This project's own preprocessing (fractional offset from the tick's own mid-price for price, $\log(1+x)$ for size) was carried over unchanged from the original design and never re-derived to match Attn-LOB's scheme. A network architecture designed and tuned around one input distribution is not guaranteed to perform equally well on a differently-shaped one, even with identical layers; this is the most likely single cause and was not corrected before this comparison was run.
-  \item \textbf{Untuned hyperparameters for the new architecture.} Learning rate, optimizer, and batch size were carried over unchanged from the original design's own configuration rather than re-tuned for the structurally different (deeper, differently-parameterized) replica.
-  \item \textbf{Domain mismatch.} Attn-LOB was designed and validated on Shenzhen Stock Exchange equities; this project's data is Hyperliquid perpetual futures, a different market with different microstructure. An architecture published as effective for one market is not guaranteed to transfer optimally to another independent of any implementation question.
-\end{enumerate}
-
-Which checkpoint to use for the primary agent's state representation, the original design or the exact replica, was an open decision at this point (Section~\ref{sec:hierarchical}'s forward-looking discussion applies equally here). Resolving item 1 above, matching Attn-LOB's own normalization scheme exactly, was the natural next diagnostic step before deciding, since it is the one factor here that is itself a faithfulness gap rather than an inherent property of either architecture.
-
-\textbf{Resolved: item 1 was the cause.} Item 1 above was tested directly by retraining the exact replica with Attn-LOB's own input normalization (z-score on the price sequence, max-normalization on the volume sequence, via \texttt{NORM\_SCHEME='paper\_zscore\_maxnorm'} in \texttt{src/research/encoder/pretrain.py}) in place of this project's original fractional-offset/log1p scheme, with everything else (architecture, data, window/horizon, hyperparameters) held fixed. The result, \textbf{67.20\% best validation balanced accuracy} (epoch 17, early-stopped at epoch 22; per-class recall down/flat/up: 78.6\%/47.6\%/75.5\%), not only closes the gap to the original design's 66.43\% but exceeds it. The exact Attn-LOB replica is not an inherently worse fit for this project's data; it was being fed the wrong input distribution for its own architecture. With this resolved, the decision left open above is resolved too: \textbf{the exact Attn-LOB replica, trained with Attn-LOB's own normalization scheme, is the best-performing encoder found in this investigation and is the one carried forward to the primary agent.} Items 2 and 3 remain untested but are no longer necessary to explain the original result.
-
-\section{Pipeline Audit and Corrections}
+\section{Pipeline Verification and Corrections}
 \label{sec:audit}
 
-A systematic audit of the data and training pipeline, carried out after the results above and verified against real data, found defects that affect the interpretation of every full-scale result in the original investigation (Appendix~\ref{app:earlier}), which should therefore be treated as superseded.
+A systematic audit of the data and training pipeline, carried out after the results above and verified against real data, found defects that affect the interpretation of every full-scale result in earlier versions of the pipeline. Each defect was reproduced on real data, corrected and covered by a test, and training results obtained before the corrections are not reported.
 
 \subsection{Data defects}
 
@@ -184,7 +143,7 @@ Restricted to in-range states, the 400{,}000-step policy is not flat. Its reserv
 
 \subsection{What survives}
 
-The original investigation identified 39 ``curated'' market makers (top profitability and long order-lifetime terciles) whose reservation offset moved from $+2.7$\,bps when short to $-14.7$\,bps when long (Appendix~\ref{app:earlier}). That finding does not survive the corrections. It was repeated on the corrected corpus, with inventory in coin units, own quotes rebuilt from timestamped order events, profit measured raw (trading and holding PnL less fees), inventory deciles ranked with average ranks and constant-inventory episodes skipped. The top-profit, long-lifetime group was chosen from profit on two training days and evaluated on the third. The skew statistic, the mean reservation offset in the two lowest inventory deciles minus the two highest, is $+2.5$, $+1.2$ and $+2.1$\,bps for that group on the three held-out days, against random-group null means of $+4.0$ to $+5.9$\,bps (standard deviations 8 to 13\,bps, $p$ between 0.29 and 0.53). The group is small (4 to 9 candidates per day) and is not distinguishable from a random group. An earlier held-out check that appeared to confirm the finding ($+22$ to $+31$\,bps) was run on the original corpus and inherits its defects.
+An earlier analysis on the original corpus identified 39 ``curated'' market makers (top profitability and long order-lifetime terciles) whose reservation offset moved from $+2.7$\,bps when short to $-14.7$\,bps when long. That finding does not survive the corrections. It was repeated on the corrected corpus, with inventory in coin units, own quotes rebuilt from timestamped order events, profit measured raw (trading and holding PnL less fees), inventory deciles ranked with average ranks and constant-inventory episodes skipped. The top-profit, long-lifetime group was chosen from profit on two training days and evaluated on the third. The skew statistic, the mean reservation offset in the two lowest inventory deciles minus the two highest, is $+2.5$, $+1.2$ and $+2.1$\,bps for that group on the three held-out days, against random-group null means of $+4.0$ to $+5.9$\,bps (standard deviations 8 to 13\,bps, $p$ between 0.29 and 0.53). The group is small (4 to 9 candidates per day) and is not distinguishable from a random group. An earlier held-out check that appeared to confirm the finding ($+22$ to $+31$\,bps) was run on the original corpus and inherits its defects.
 
 What does hold on the corrected corpus is a modest inventory skew across the whole candidate pool: the statistic is $+4.6$\,bps overall (reservation offset $+0.8$\,bps in the two lowest inventory deciles and $-3.8$\,bps in the two highest, over 156 candidates), and $+3.5$, $+4.5$ and $+5.9$\,bps on the three individual days. The learnable inventory response in the real data is therefore of order 5\,bps in offset terms, much smaller than the original analysis suggested, and it is spread across the candidate pool rather than concentrated in a subgroup.
 
@@ -219,238 +178,15 @@ SOL & 0.25\,s & $0.00$ & $-0.01$ & $-0.01$ & $-0.01$ \\
 \section{Corrected Offline Training and Evaluation Protocol}
 \label{sec:protocol}
 
-The corrected pipeline trains Cal-QL offline on real logged market-maker behaviour from the rebuilt one-second corpus, in the design of Guo et al.\ (Report 02, Section 2): an action $(A_1,A_2)$ whose reservation shift always opposes the sign of inventory, a hybrid reward of dampened PnL, trading PnL and a quadratic inventory penalty, a causal state of order-flow, volatility, book and inventory features (with a variant that appends the 64-dimensional encoder embedding), observations standardised with winsorised statistics and the reward scaled without a shift. Training uses the full candidate pool with inventory and reward tails bounded, since the inventory skew is spread across it (Section~\ref{sec:audit}), and a variant on the 39 market makers curated in the original investigation, whose distinct skew does not reproduce on the corrected corpus. Hyperparameters are tuned on the validation folds (folds 5 to 9); the final-evaluation folds (10 to 15) are not used for any choice.
+The corrected pipeline trains Cal-QL offline on real logged market-maker behaviour from the rebuilt one-second corpus, in the design of Guo et al.\ (Report 02, Section 2): an action $(A_1,A_2)$ whose reservation shift always opposes the sign of inventory, a hybrid reward of dampened PnL, trading PnL and a quadratic inventory penalty, a causal state of order-flow, volatility, book and inventory features (with a variant that appends the 64-dimensional encoder embedding), observations standardised with winsorised statistics and the reward scaled without a shift. Training uses the full candidate pool with inventory and reward tails bounded, since the inventory skew is spread across it (Section~\ref{sec:audit}), and a variant on the 39 market makers curated in an earlier analysis, whose distinct skew does not reproduce on the corrected corpus. Hyperparameters are tuned on the validation folds (folds 5 to 9); the final-evaluation folds (10 to 15) are not used for any choice.
 
 Each trained policy is evaluated on real held-out data, and only after its training run has finished. First, the inventory-skew statistic used in Section~\ref{sec:audit} is computed on held-out real states from the policy's predicted quotes and compared with the real market makers' value on the same states (about $+4.6$\,bps for the candidate pool). Second, a counterfactual inventory sweep holds each observation fixed and varies only its inventory input, which isolates the learned inventory response from correlations in the data. Third, the critic's action sensitivity and value scale are checked for degeneracy. Fourth, the policy is replayed against the real trades of the held-out day using Guo et al.'s fill rule (a quote fills in full when a trade of the opposite aggressor side prints through it during the next second, with no queue priority), against random, constant-quote and Avellaneda-Stoikov-like baselines on identical episode starts, with paired bootstrap differences. Profitability is reported under three maker-fee scenarios: the base-tier fee of $+1.5$\,bps, zero, and the 0.3\,bps rebate paid to the highest-volume market makers on Hyperliquid, which exceeds the half-spread captured at BTC's one-tick spread (0.11\,bps) and so materially changes the economics of quoting at the touch.
 
 Training and evaluation on the corrected pipeline are in progress, and no results from it are reported here. The replay evaluation is optimistic for a passive strategy (no queue priority, no trade-size check, no market impact), so it bounds rather than estimates achievable performance.
 
-\appendix
+\section{Limitations and Next Steps}
+\label{sec:limitations}
 
-\section{Record of the Original Investigation (Superseded)}
-\label{app:earlier}
-
-This appendix reproduces the original investigation of the secondary (handcrafted-feature) and primary agents, which was carried out on the pipeline before the audit of Section~\ref{sec:audit}. Its diagnostics and reasoning are retained for completeness; its numerical results, in particular the reported failures of the trained policies and the proposed root causes, rest on corrupted data, corrupted evaluation inputs or both, and are superseded.
-
-Report 02, Section 6 left the secondary (handcrafted-feature) agent mid-investigation: the action-space reparameterization to a non-negative half-spread had closed the crossing exploit, but training against the corrected space was in progress at the time of writing. Table~\ref{tab:runlog} summarizes every full (100,000-step) training run in that investigation; the text below explains what each stage found and why the next change was made, and Section~\ref{sec:conclusion} gives the concluding assessment.
-
-\begin{table}[htbp]
-\centering
-\caption{Every full 100,000-step training run in the post-action-space-fix investigation, real backtest on all three coins (2025-12-11). Each row's change is cumulative on the previous row unless noted.}
-\label{tab:runlog}
-\resizebox{\linewidth}{!}{%
-\begin{tabular}{lp{5.2cm}rrr}
-\toprule
-Run (change from previous) & Note & BTC & ETH & SOL \\
-\midrule
-1. Action space corrected & crossing exploit closed; turnover/drift still extreme & $-3656.6$ (365{,}656) & $-11{,}737.1$ (117{,}371) & $-77{,}736.0$ (38{,}868) \\
-2. Half-spread floor introduced (p10) & major improvement, but all three coins one-sidedly short & $-534.7$ (53{,}470) & $-159.1$ (1{,}591) & $-534.0$ (279) \\
-3. Actor/critic dropout split & partial mechanism recovery; sign-flip still fails & $-156.1$ (15{,}605) & $-37.2$ (374) & $+2014.0$ (1{,}775) \\
-4. Action-scaler winsorized & catastrophic collapse fixed; one-sided bias isolated & $-1297.6$ (129{,}759) & $-5537.0$ (55{,}402) & $-14{,}874.0$ (21{,}977) \\
-5. \texttt{inventory\_penalty} $\times$10 & ruled out: backfires & $-3309.6$ (331{,}572) & $-8095.9$ (89{,}079) & $-27{,}446.0$ (27{,}407) \\
-6. Half-spread floor $\to$ coin median & ETH/SOL improve sharply; BTC unchanged & $-1323.6$ (132{,}361) & $-423.2$ (4{,}232) & $+18.0$ (25) \\
-7. BTC floor $\to$ BTC's own p75 & BTC improves; ETH/SOL swing (unseeded: Section~\ref{sec:proxy-budget}) & $-650.2$ (88{,}853) & $-863.9$ (22{,}279) & $+9892.0$ (6{,}362) \\
-8. Same config, seed fixed & first trustworthy reading: worse than row 7 on every coin & $-1157.6$ (138{,}484) & $+4103.0$ (48{,}108) & $+117{,}628.0$ (58{,}814) \\
-\bottomrule
-\end{tabular}%
-}
-\vspace{2pt}
-\parbox{\linewidth}{\footnotesize Figures are final inventory, with fill count in parentheses. Rows 1--3 predate the action-scaler fix (row 4) and are not directly comparable to rows 5--7 in magnitude, only in direction.}
-\end{table}
-
-\subsection{Actor collapse and the action-scaler defect}
-\label{sec:actor-collapse}
-
-Row 1's excessive turnover, once the crossing exploit itself could no longer explain it, traced to two independent mechanisms. First, the actor's $\delta^r_t$ (reservation offset) output showed no dependence on inventory: its $\mu$-head weight row had collapsed to a near-zero-norm, bias-dominated state (L2 norm 0.056, against 2.263 for the co-trained $\delta^s_t$ row). This is because $\delta^s_t$ affects reward directly and densely while $\delta^r_t$ only affects reward indirectly through holding PnL, a much weaker, noisier gradient that a shared dropout rate (0.2, applied identically to both outputs) was disproportionately harming. Splitting the dropout asymmetrically (row 3: \texttt{critic\_dropout\_rate}=0.2, \texttt{actor\_dropout\_rate}=0) grew the weight row's norm 4.4$\times$, a real but partial recovery, confirmed by a direct \emph{sign-flip test} (querying the critic's preferred $\delta^r_t$ direction across real inventory levels, checking whether it flips sign as inventory crosses zero, the signature of genuine Avellaneda-Stoikov-style mean-reversion) that did not flip anywhere in the range tested.
-
-Second, direct backtest instrumentation on row 4's predecessor found the $\delta^r_t$ output snapping to exactly the fitted \texttt{MinMaxActionScaler}'s minimum ($-2512.4$ bps) at one point in the BTC test day and staying pinned there, producing a mechanical forced sell on every remaining tick. The scaler's fitted range is set by the corpus's most extreme labels, and an extreme minority of ticks (0.001--0.01\% of the corpus, concentrated in SOL) carried $\delta^r_t$/$\delta^s_t$ values 3--15$\times$ beyond realistic quoting behaviour, stretching the scaler wide enough that ordinary tanh-boundary saturation produced a catastrophic action rather than a merely suboptimal one. Row 4 winsorizes both action dimensions at each coin's (p0.1, p99.9) percentile before the scaler is fit, the same technique Report 02, Section 4 already uses for \texttt{trading\_pnl}/\texttt{holding\_pnl}. Post-correction, quoted offsets stay realistic throughout the backtest day ($-10$ to $-51$ bps for $\delta^r_t$, $10$--$16$ bps for $\delta^s_t$), with no further boundary-pinning.
-
-\subsection{A persistent one-sided quoting bias}
-\label{sec:one-sided-bias}
-
-With the scaler defect corrected, row 4's inventory problem was still present but now diagnosable on trustworthy ground: every fill traced in the BTC backtest was a sell, inventory draining steadily rather than mean-reverting. Re-run cleanly, the sign-flip test confirmed this exactly (Table~\ref{tab:sign-flip}): across real inventory from $-279.8$ to $+344.3$, the critic preferred a more negative $\delta^r_t$ at every level, with no flip anywhere, the cleanest version of this result obtained so far. This measures a stricter criterion than the project's actual objective (bounded inventory, not necessarily textbook price-skewing); final judgment throughout this section rests on realized \texttt{final\_inventory}, not on this test passing.
-
-\begin{table}[htbp]
-\centering
-\caption{Sign-flip test on the scaler-corrected checkpoint (row 4): the critic's preferred $\delta^r_t$ direction at real states spanning a wide range of real historical inventory. A mean-reverting policy would flip from favoring positive $\delta^r_t$ when short to favoring negative $\delta^r_t$ when long; this checkpoint never flips.}
-\label{tab:sign-flip}
-\begin{tabular}{rrl}
-\toprule
-Real inventory & Predicted $\delta^r_t$ (bps) & Critic's preferred direction \\
-\midrule
-$-279.8$ & $3.98$  & more negative \\
-$-36.4$  & $-13.44$ & more negative \\
-$0.0$    & $0.97$  & more negative \\
-$61.2$   & $-16.04$ & more negative \\
-$344.3$  & $12.91$ & more negative \\
-\bottomrule
-\end{tabular}
-\end{table}
-
-\subsection{Two candidate interventions (rows 5--7)}
-\label{sec:levers}
-
-\textbf{Inventory penalty (row 5).} Raising \texttt{inventory\_penalty} to 10$\times$ its calibrated value made every coin worse, not better: final inventory doubled to tripled, BTC's fill count up 2.5$\times$. Taxing the \emph{outcome} of one-sided trading does not correct the \emph{mechanism} producing it; with no other lever to reduce the one-sidedness itself, the added reward pressure destabilized training toward more aggressive, higher-turnover quoting instead. This lever is ruled out.
-
-\textbf{Half-spread floor (rows 6--7).} Raising the existing per-coin quoting floor from each coin's real 10th percentile to its median tests the fill-saturation hypothesis directly: a policy quoting tight enough to fill on nearly every approaching trade produces a fill sequence close to a fixed property of the trade data, largely insensitive to reward reweighting, so the floor, not the inventory-cost term, is the lever that should matter. Row 6 confirms this for two of three coins (ETH improved 13$\times$; SOL's runaway short resolved to essentially flat) but left BTC unchanged. BTC's own spread distribution is comparable in shape to ETH's (p75/p90 of 15.65/98.97 bps vs.\ 20.0/105.4 bps), so the floor was not simply mis-set for BTC specifically; the more likely explanation is BTC's much higher absolute trade count, which produces more raw fill opportunities even at a proportionally similar floor. Row 7 raises BTC's floor specifically to its own p75, leaving ETH/SOL's already-improved floors untouched.
-
-\subsection{Training reproducibility}
-\label{sec:proxy-budget}
-
-Two methodological findings affect how Table~\ref{tab:runlog} should be read. Cheap 15,000-step proxies, used earlier to screen candidates quickly, converge to statistically indistinguishable outcomes regardless of the configuration varied, since this budget is not long enough for the objective to differentiate a policy from its shared starting point. Every full-scale row in Table~\ref{tab:runlog} was therefore independently retrained at 100,000 steps rather than trusted from a proxy. More consequentially, training was not seeded anywhere beyond dataset sampling: comparing rows 6 and 7 under an \emph{unchanged} ETH/SOL configuration (verified byte-identical corpus files) shows their results swing by up to two orders of magnitude (SOL: $+18.0 \to +9892.0$) from run-to-run variance alone. This is now fixed (\texttt{d3rlpy.seed()}, \texttt{torch.manual\_seed}, \texttt{torch.cuda.manual\_seed\_all}, verified via two identical seeded runs producing byte-identical results to the exact dollar), and row 8 is the first fully trustworthy reading on the combined configuration. Fixing reproducibility answers whether a given seed's result can be trusted, but a single seed still cannot separate "this configuration works" from "this configuration happened to draw a favourable seed"; row 8, discussed in Section~\ref{sec:conclusion}, illustrates exactly why that distinction matters.
-
-\subsection{Conclusion}
-\label{sec:conclusion}
-
-Row 8's result is worse than row 7's on every coin, most severely on SOL ($+9892.0 \to +117{,}628.0$, the largest inventory imbalance recorded in this entire investigation). Since rows 6-7's only difference from row 8 is the fixed seed, and rows 6 and 7 already showed that an \emph{unchanged} configuration can swing by two orders of magnitude between seeds, the most defensible reading is that row 6's apparent success (ETH and SOL improving sharply under the coin-median floor) reflected a favourable seed as much as a robust effect of the floor itself. A single additional seeded run cannot distinguish a genuinely small-variance improvement from a genuinely large-variance configuration that happened to land well once; it can only rule out treating any one run's result as conclusive, which is what row 8 does here.
-
-Two findings from this investigation stand on their own regardless of this outcome: the action-scaler defect (Section~\ref{sec:actor-collapse}) and the unseeded-training gap (this section) are structural, reproducibly verified fixes to this project's own pipeline, independent of whether any particular reward configuration succeeds. What remained open at this point was whether \emph{any} tested lever reliably reduces the secondary agent's inventory drift once genuine seed-to-seed variance is accounted for: Section~\ref{sec:hierarchical} reports the result of testing a structurally different lever, and Section~\ref{sec:data-check} reports a direct check of the underlying data that settles the question.
-
-\subsection{A discrete, hierarchical action space: also tested, also negative}
-\label{sec:hierarchical}
-
-Rather than expecting a continuous quote to represent inventory management implicitly, a discrete action space gives the agent an explicit lever: quote both sides, or refuse, and in a richer variant, quote one side only. This mirrors Wang, Ventre \& Polukarov (\emph{Robust Market Making: To Quote, or not To Quote}, ICAIF '23), who study exactly this addition (in a simulated, not real-data, setting) on top of an already-trained continuous quoting policy.
-
-Both variants were trained as a \texttt{DiscreteCQL} policy on top of the existing continuous checkpoint (row 6), using the same fixed seed, for a full 100,000 steps each: a 2-action version (quote-both vs. refuse, using data already present in the corpus) and a 4-action version (none/bid-only/ask-only/both, requiring a new \texttt{quote\_state} label added to the episode corpus). Both trained cleanly, with no divergence or collapse in the loss curve, and both converged to the same outcome: the discrete decision is never exercised. In the 2-action case, $Q(\text{quote}) > Q(\text{refuse})$ at every real inventory level tested ($-491.4$ to $+757.8$), and the real backtest shows 0.0\% refusal on all three coins. In the 4-action case, $Q(\text{both})$ dominates every other action by a wide margin at every inventory level tested ($-694.3$ to $+949.8$), and the real backtest again shows 100.0\% "both," 0.0\% for every other action, on all three coins. Both variants reproduce the continuous-only baseline's numbers exactly, since the discrete gate never fires, a stronger version of what Wang, Ventre \& Polukarov themselves report (quoting ratios above 95\% even for agents given the freedom not to quote), here total.
-
-\subsection{Does inventory correlate with quoting behaviour in the real data at all?}
-\label{sec:data-check}
-
-The consistent failure of both the continuous and discrete approaches motivates checking the underlying premise directly, rather than attributing it to a specific algorithm or architecture. Computed directly from the corpus (163.7 million real ticks, fold 5 training split), the correlation between a real candidate's own $|\text{inventory}|$ and whether they refused to quote both sides is $-0.014$; between signed inventory and choosing to quote bid-only is $-0.0000064$; and ask-only is $-0.00012$. All three are indistinguishable from zero. Real market makers in this dataset do not exhibit a detectable relationship between their own inventory and their own quoting behaviour, whether measured as continuous price skew (Section~\ref{sec:one-sided-bias}) or as discrete quoting ratio (Section~\ref{sec:hierarchical}).
-
-This settles the question the investigation has circled throughout this section. It is not that CQL, in either its continuous or discrete form, failed to learn a real pattern; there is essentially no such pattern present in the underlying real demonstrations to learn. The sign-flip test's repeated failure and both discrete-action collapses are different symptoms of the same fact about the data, not independent bugs or algorithm limitations, and further architecture changes are unlikely to manufacture a signal that the real data does not contain.
-
-This is the strongest evidence gathered in this investigation for treating the secondary agent's inventory-management shortfall as a genuine, disclosable limitation of what this project's real demonstration data supports, rather than an unresolved bug or an algorithm choice still to be found. What has not been tried is a supervised (behavioural-cloning) approach to whatever quoting-ratio pattern might exist independent of an RL value function, though given the correlation result above, there may be no pattern there to imitate either.
-
-\subsection{A pooling artifact: the signal reappears once spoofers are filtered out}
-\label{sec:spoofer-filter}
-
-The null result above pools every market-maker candidate together. Two considerations argue against taking that pooled null at face value. First, Pearson correlation only detects linear, monotonic relationships; a policy that only skews once inventory crosses some threshold, or that skews with diminishing sensitivity at extremes, can have a correlation near zero while still containing a real, exploitable relationship. Second, and more fundamentally: this dataset's ``market-maker candidates'' are identified from order-flow statistics alone (Report~00), which cannot distinguish a genuine market maker managing inventory from a participant repeatedly placing and cancelling orders to jump the queue for priority at the best price (spoofing) without ever intending genuine two-sided risk-bearing. Pooling both groups together can wash out a real signal in the genuine subgroup into an apparent null result for the pool as a whole.
-
-Both issues are addressed with the same fix: replace the single pooled correlation with a binned diagnostic (mean \texttt{reservation\_offset} against real inventory, bucketed into deciles of each episode's own inventory percentile rank, so different candidates' and coins' wildly different position-size scales do not need reconciling), computed separately for candidate subgroups split by two proxies for genuineness: \texttt{median\_lifetime\_ms} (an order that survives longer before being cancelled is less consistent with pure queue-jumping) and total realised profitability (rank-based tercile, not a sign split, since only 1 of 164 candidates is net profitable in absolute terms across its own episodes). Most participants identified this way lose money overall, which is itself informative about how noisy the candidate pool is. The full implementation is \texttt{src/research/market\_makers/spoofer\_profitability\_check.py}; results are computed incrementally per bin over the full fold-5 training corpus (163.7 million ticks) rather than holding it in memory at once.
-
-\begin{table}[h]
-\centering
-\small
-\begin{tabular}{lrrr}
-\toprule
-Split & Candidates & Mean \texttt{reservation\_offset}, low decile & high decile (bps) \\
-\midrule
-All candidates pooled (baseline) & 164 & $-5.98$ & $-11.59$ \\
-Short lifetime (spoofer-like) tercile & 55 & $-23.22$ & $-26.47$ \\
-Long lifetime tercile & 55 & $+0.59$ & $-12.18$ \\
-Bottom profitability tercile & 55 & $-8.98$ & $-9.45$ \\
-Top profitability tercile & 55 & $-7.77$ & $-20.95$ \\
-\textbf{Top profit \emph{and} long lifetime} & \textbf{39} & $\mathbf{+2.71}$ & $\mathbf{-14.73}$ \\
-\bottomrule
-\end{tabular}
-\caption{Mean signed \texttt{reservation\_offset} (positive = quoting to buy more, i.e. skewed toward reducing a short position) in the lowest vs.\ highest real-inventory percentile decile, by candidate subgroup, fold 5 training split.}
-\label{tab:spoofer-filter}
-\end{table}
-
-The pattern in Table~\ref{tab:spoofer-filter} is unambiguous. The short-lifetime (spoofer-like) group shows almost no movement across the inventory range (a 3.2\,bps swing, both deciles strongly negative), consistent with participants who are not managing risk via price skew at all. The pooled baseline shows a modest swing (5.6\,bps) with no sign change. Restricting to the 39 candidates who are \emph{both} in the top profitability tercile \emph{and} the long-lifetime tercile, the subgroup with the strongest prior for being genuine, risk-managing market makers rather than queue-jumpers or noise, shows \texttt{reservation\_offset} moving from $+2.71$\,bps when short to $-14.73$\,bps when long: a genuine sign flip, in the theoretically correct direction (skewing to buy when short, sell when long), a 17.4\,bps swing across the inventory range.
-
-This revises, rather than overturns, the conclusion of Section~\ref{sec:data-check}: the pooled null result is real and reproducible, but it reflects the composition of the candidate pool, not the absence of an inventory-management signal in the data. A learnable relationship between inventory and price skew does exist in this dataset; it is present only in a genuine-market-maker subgroup that the order-flow-only candidate identification in Report~00 does not separate out on its own. The direct implication is that retraining the secondary agent \texttt{[I]} on this curated $\sim$39-candidate subset, rather than the full unfiltered pool used in every result above, is the most direct test yet of whether a learnable inventory-conditional policy exists for this task. That test is reported in Section~\ref{sec:undertraining} below, with a genuinely surprising result.
-
-\subsection{Spread microstructure: a floor, not a continuum, on both sides}
-\label{sec:spread-microstructure}
-
-A second, related question: if the market's own spread is pinned near its minimum tick most of the time, that mechanically limits how much genuine variation there is for \texttt{half\_spread} to encode, independent of any modelling choice. This is checked directly (\texttt{src/research/market\_\allowbreak makers/\allowbreak spread\_microstructure.py}) for both the market's own best bid/ask spread (from the 1-second LOB reconstruction, 10 days per coin) and real candidates' own quoted spread ($2\times$\texttt{half\_spread}, from 30 fold-5 training files per coin). Ticks with a crossed market (\texttt{ask\_px\_0} $\le$ \texttt{bid\_px\_0}, an async-staleness artifact between the book's two sides, the same class of issue documented for candidates' own quotes in \texttt{rl\_dataset.py}) are dropped before computing statistics, not clipped.
-
-\begin{table}[h]
-\centering
-\small
-\begin{tabular}{lrrr}
-\toprule
-& BTC & ETH & SOL \\
-\midrule
-Market: \% ticks at minimum observed spread & 24.1\% & 22.6\% & 24.8\% \\
-Market: \% ticks with a crossed book (dropped) & 0.002\% & 8.1\% & 28.8\% \\
-Candidate: \% ticks at their own minimum quoted spread & 76.1\% & 51.2\% & 46.9\% \\
-\bottomrule
-\end{tabular}
-\caption{Spread-pinning statistics by coin, fold 5 training split (candidates) / 10-day pooled sample (market).}
-\label{tab:spread-microstructure}
-\end{table}
-
-Figure~\ref{fig:spread-microstructure} shows both distributions in full (independent $x$-ranges per row, since candidates often quote well away from the best price and the two series do not share a scale). Both the market's own spread and, more strongly, candidates' own quoted spread are dominated by a sharp spike at a floor value with a long, thin right tail rather than a smooth, continuously-varying quantity. The market itself sits at its observed minimum spread roughly a quarter of the time on every coin, consistent with a queue that is usually ready to refill the best price immediately after it is taken. Real candidates are pinned at their own floor even more often (76\% of ticks for BTC), which limits how much genuine \texttt{half\_spread} variation the underlying real demonstrations contain for a learned policy to imitate, independent of the RL algorithm or architecture used on top of it. SOL's high crossed-book fraction (28.8\%, vs. 8.1\% for ETH and effectively 0\% for BTC) is itself worth flagging as a market-data-quality caveat for SOL-specific results elsewhere in this project, though it does not affect the interpretation of the retained (uncrossed) ticks reported here.
-
-\begin{figure}[h]
-\centering
-\includegraphics[width=\textwidth]{../../figures/order_flow/01_spread_microstructure.png}
-\caption{Market best bid/ask spread (top row) vs. real candidates' own quoted spread, $2\times$\texttt{half\_spread} (bottom row), by coin. Each row uses its own $x$-range.}
-\label{fig:spread-microstructure}
-\end{figure}
-
-\subsection{The curated-subset retrain: a decisive negative result}
-\label{sec:curated-retrain}
-
-Section~\ref{sec:spoofer-filter}'s direct implication was tested: \texttt{[I]} was retrained from scratch, full 100,000-step budget, restricted to the 39 curated candidates, everything else unchanged. Training completed without error, with a critic-loss trajectory (163 at epoch 1 rising to a bounded 7,938 by epoch 10) that at first glance resembles the divergence pattern seen earlier in this investigation. It is, in fact, the same accelerate-then-plateau shape this project has separately confirmed is expected TD-bootstrap behaviour for this reward/CQL configuration, not a new instability.
-
-The real question is not whether training converged numerically but whether the resulting policy actually learned the inventory-conditional signal Section~\ref{sec:spoofer-filter} showed exists in this exact candidate subset's own real data. This needs the trained policy's own predicted actions, binned the same way (per-episode inventory percentile rank), rather than the crude final-backtest-inventory number used earlier in this investigation, formalized as \texttt{src/research/rl/sign\_flip\_check.py}. The result is that the trained policy shows \textbf{essentially no inventory-conditioning}: predicted \texttt{reservation\_offset} moves from $-55.6$\,bps in the lowest real-inventory decile to $-59.2$\,bps in the highest, a 3.6\,bps swing, the wrong direction if read literally, and two orders of magnitude smaller than the 17.4\,bps, correctly-signed swing the real data itself contains for this exact candidate subset (Table~\ref{tab:spoofer-filter}). \textbf{Curation alone does not fix this}: the data contains the signal, and CQL/Cal-QL did not learn it.
-
-\subsection{Primary agent \texttt{[H]}: first full-scale result}
-\label{sec:h-first-run}
-
-With the resolved encoder (Report 02, Section 4.1) in hand, \texttt{[H]} was trained for the first time at full scale: 100,000 steps, full unfiltered candidate pool, fold 5. Training again completed with a bounded, plateauing critic loss (final value $\approx$15,555, the same qualitative shape as every run in this section). The backtest is catastrophic on every coin:
-
-\begin{center}
-\begin{tabular}{@{}lrr@{}}
-\toprule
-\textbf{Coin} & \textbf{Final equity} & \textbf{Final inventory} \\
-\midrule
-BTC & $-\$9{,}696{,}493$ & 137.5 \\
-ETH & $-\$1{,}582{,}255$ & 2{,}679.0 \\
-SOL & $-\$815{,}603$ & 54{,}450.0 \\
-\bottomrule
-\end{tabular}
-\end{center}
-
-The same sign-flip diagnostic applied to \texttt{[H]}'s checkpoint shows the identical pattern: predicted \texttt{reservation\_offset} sits at 52.1--53.0\,bps across every inventory decile, under 1\,bps of movement, on the full candidate pool. \texttt{[H]} and \texttt{[I]}'s curated-subset retrain fail in the same way, despite training on different candidate pools, different observation representations (64-dim encoder embedding vs. handcrafted features), and different reward-variance compositions (Section~\ref{sec:root-cause} below). This rules out anything specific to the encoder, the curated subset, or \texttt{[I]}'s handcrafted state as the explanation, and points at something shared by both agents' training setup.
-
-\subsection{Root-cause investigation: four hypotheses tested, effective epoch count implicated}
-\label{sec:undertraining}
-\label{sec:root-cause}
-
-Four separate, independently motivated hypotheses were tested in turn, each with direct evidence rather than inferred from loss magnitude alone. Two earlier ad-hoc diagnostic scripts, calling d3rlpy's internal network/Q-function objects directly, produced misleading results (apparent tanh saturation and wildly erratic million-scale Q-values) traced to bypassing d3rlpy's own observation/action scalers; every result below instead uses only d3rlpy's public, documented \texttt{predict()}/\texttt{predict\_value()} API.
-
-\begin{center}
-\small
-\begin{tabular}{@{}p{3.3cm}p{9.8cm}@{}}
-\toprule
-\textbf{Hypothesis} & \textbf{Test and result} \\
-\midrule
-Reward composition & \texttt{spread\_penalty} swept across a 33$\times$ range (0.001 to 0.00003), motivated by a measured reward-variance decomposition showing \texttt{spread\_cost} at 96.4\% of variance on the curated subset vs.\ 0.1\% on the full pool. All four resulting policies were virtually identical. \textbf{Ruled out.} \\
-\texttt{conservative\_weight} & Swept across a 100$\times$ range (0.1 down to 0.001), since the last calibration (2026-09-11) predates the reward correction, action-space reparameterization, observation-scaler fix, actor/critic dropout split, and seeding fix. $Q(s,a)$ stayed flat to the 4th: 5th decimal across a full 1000\,bps action sweep at every value. \textbf{Ruled out.} \\
-Discount factor & $\gamma=0.99$ (effective horizon $\sim$100 ticks) vs.\ the configured $\gamma=0.999$ ($\sim$1000 ticks), tracked from a fresh random initialization at steps $\{0,100,400,1500,5000,8000\}$. Nearly identical $Q$ magnitude and identical relative-sensitivity decay at every checkpoint despite the 10$\times$ horizon difference. \textbf{Ruled out.} \\
-Weight decay / activation & Already correctly configured (\texttt{swish}, \texttt{actor\_weight\_decay}=0) per this project's own earlier fix; actor and critic weight magnitudes confirmed healthy, not collapsed, by direct inspection. \textbf{Ruled out.} \\
-\bottomrule
-\end{tabular}
-\end{center}
-
-With reward composition, CQL's own conservatism calibration, and the discount factor all ruled out, the actual mechanism was isolated by direct causal manipulation rather than further guessing. Relative action-sensitivity, the range of $Q(s,a)$ across a full real-action sweep divided by $Q$'s own magnitude, peaks early in training ($\sim$3.5\% at step 100) and decays steadily as $Q$'s absolute magnitude grows through TD-bootstrapping (0.87\% at step 1500, 0.25--0.29\% by step 8000, on both discount factors alike). Training the identical architecture on an 11$\times$ smaller dataset (1 file, 360K transitions, vs.\ 10 files, 3.98M) at the \emph{same} step counts shows 7--10$\times$ higher relative sensitivity at every matching checkpoint (27.3\% vs.\ 2.2\% at step 400; 2.2\% vs.\ 0.25\% at step 8000). The one variable that produced a large, consistent effect was effective epoch count, steps per unit of data, rather than the discount factor, reward composition, or calibration. This led to the working hypothesis that this project's standard 100,000-step training budget, fewer than two effective passes over a fold's multi-million-row dataset, was too small for the critic to learn the subtle, secondary action-dependent component of the reward before it had fit the larger, state-driven component. Section~\ref{sec:definitive} tests this hypothesis at full scale; the evaluation it relies on was later found to be contaminated (Section~\ref{sec:scaler-defect}), so the effective-epoch finding above should be regarded as unverified until the diagnostics are rerun on the corrected pipeline.
-
-\subsection{The definitive run: as evaluated, a longer budget does not resolve the failure}
-\label{sec:definitive}
-
-The undertraining hypothesis predicts that a substantially larger effective epoch count should recover inventory-conditioning. It was tested with a 400,000-step run (4$\times$ the standard budget, roughly 4.5$\times$ the effective epochs against the curated 15-file subset of 39 candidates, fold 5), otherwise identical to the preceding runs. Training completed (55{,}187\,s) with a bounded but non-convergent critic loss (approximately 15{,}000 to 20{,}000 throughout, $\alpha$ wandering between 5 and 22), and the result is negative on every diagnostic:
-
-\begin{center}
-\begin{tabular}{@{}lrrr@{}}
-\toprule
-\textbf{Coin (2025-12-11)} & \textbf{Final equity} & \textbf{Fills} & \textbf{Final inventory} \\
-\midrule
-BTC & $-\$30{,}185{,}066$ & 459{,}105 & $-2{,}065$ \\
-ETH & $-\$6{,}311{,}953$ & 272{,}529 & $-13{,}223$ \\
-SOL & $-\$2{,}899{,}042$ & 132{,}079 & $-116{,}714$ \\
-\bottomrule
-\end{tabular}
-\end{center}
-
-\textbf{Sign-flip check.} Across 304 real episodes (15.3M ticks), the predicted \texttt{reservation\_offset} is between $-140.0$ and $-138.9$\,bps in every inventory decile and the predicted half-spread is 29.7\,bps throughout, against the 17.4\,bps correctly-signed swing present in this subset's real data. The policy has collapsed to a single, saturated action.
-
-\textbf{Critic sensitivity.} On four of five real states probed, $Q(s,a)$ is of order $2.2\times10^{10}$ and varies by only $\sim1.3\times10^{5}$ across a $\pm500$\,bps action sweep (coefficient of variation $2\times10^{-6}$); on the fifth it is $\sim700$ with a smooth, sensible shape. Across 2{,}000 diverse real states the median $Q$ at the actor's own action is $2.2\times10^{10}$ while the 10th percentile is 691. The critic therefore operates in two regimes, one of which has diverged to a scale at which action-dependence is numerically invisible.
-
-\textbf{Interpretation (superseded).} As evaluated, undertraining was not confirmed as the root cause. The next section shows that this evaluation was itself invalid for a reason that also affects every earlier full-scale backtest.
+Four limitations qualify what the pipeline can show. First, the replay evaluation is optimistic for a passive strategy: a quote fills in full when a trade prints through it, with no queue priority, trade-size check or market impact, so it bounds achievable performance. Second, in logged data the reward is largely independent of the agent's own action, because the outcome of a quote the market maker did not post is not recorded, and the critic can learn action effects only from variation across market makers and time; the evaluation therefore checks the learned inventory response directly, not only the critic. Third, the real market makers quote far from the touch (median spread 35 to 60\,bps for the curated group against a one-tick touch of 0.1 to 0.8\,bps), where fills are rare, and their inventory skew is modest (about 5\,bps in offset terms). Fourth, the uncross rule of the order-book reconstruction is an assumption without ground truth, and the 39 curated market makers were selected on profit measured in the original corpus. Experiments so far cover fold 5; hyperparameters are tuned on folds 5 to 9, and folds 10 to 15 are reserved for a single final evaluation.
 
 \end{document}
