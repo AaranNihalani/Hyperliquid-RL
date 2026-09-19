@@ -50,7 +50,7 @@ COINS = ['BTC', 'ETH', 'SOL']
 # must match as_benchmark_full.py's ETA dict -- same per-coin risk-aversion calibration, reused
 # here as gamma for the infinite-horizon formula (same parameter, different paper's notation).
 # Recalibrated against the 169-candidate (top-1%) set (as_eta_calibration.py rerun).
-ETA = {'BTC': 2.666280e-05, 'ETH': 3.281289e-04, 'SOL': 9.761214e-03}
+ETA = {'BTC': 2.666280e-05, 'ETH': 5.917645e-04, 'SOL': 9.761214e-03}
 LOT_SIZES = {'BTC': 0.01, 'ETH': 0.1, 'SOL': 2.0}
 
 

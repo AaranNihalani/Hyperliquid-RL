@@ -127,6 +127,13 @@ Three input normalizations were compared on the corrected book. (i) Attn-LOB's o
 
 \begin{figure}[htbp]
 \centering
+\includegraphics[width=0.95\linewidth]{01_encoder_normalisation_comparison.png}
+\caption{The three input normalisations compared on the corrected order book: validation loss and validation balanced accuracy per epoch. Attn-LOB's own scheme (red, five epochs observed) stays at $\ln 3$ and at chance; the 99.9th-percentile volume maximum (green, adopted) and log-scaled sizes (blue) both reach about 60\%.}
+\label{fig:encoder-norms}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
 \includegraphics[width=\linewidth]{01_encoder_pretrain_curves_paper_zscore_p999norm.png}
 \caption{Encoder pretraining on the corrected order book with Guo's normalization and a 99.9th-percentile volume maximum (14 epochs, early-stopped). Validation balanced accuracy plateaus at about 60\% from epoch 4 to 9; the chance level is 33.3\%.}
 \label{fig:encoder-v2}

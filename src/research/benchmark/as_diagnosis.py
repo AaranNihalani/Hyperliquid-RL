@@ -35,7 +35,7 @@ from src.data.read_data import read_trades
 # same representative test day per coin already used for Figs. 14/15/16 in Report 02 Section 8
 COIN_PARAMS = {
     'BTC': dict(date='2025-12-17', A=42312.70912372557, K=0.1540479806920967, ETA=2.666280e-05, LOT_SIZE=0.01),
-    'ETH': dict(date='2025-12-10', A=1210138.8880018585, K=2.976649268511238, ETA=3.281289e-04, LOT_SIZE=0.1),
+    'ETH': dict(date='2025-12-10', A=1210138.8880018585, K=2.976649268511238, ETA=5.917645e-04, LOT_SIZE=0.1),
     'SOL': dict(date='2025-12-09', A=13391826.552866379, K=55.330966799868904, ETA=9.761214e-03, LOT_SIZE=2.0),
 }
 
