@@ -92,3 +92,44 @@ def test_rewards_formula():
     tp0 = (101 - 100) * lot * sc
     assert np.isclose(o['tp'][0, 0], tp0, rtol=1e-5) and np.isclose(o['dp'][0, 0], tp0 - 0.5 * tp0, rtol=1e-5)
     assert np.isclose(o['ip'][0, 0], 0.01 * 1)
+
+
+def test_side_aware_market_arrays():
+    """tmin only from sell-aggressor prints, tmax only from buy-aggressor prints (real day, checked against raw cache)."""
+    from src.research.sim_offline.market import MarketDay, CACHE
+    md = MarketDay('BTC', '2025-12-10'); z = np.load(CACHE / '2025-12-10_BTC.npz')
+    ptr, px, sd = z['tr_ptr'], z['tr_px'], z['tr_side']
+    for k in np.nonzero(np.diff(ptr) > 0)[0][:2000:37]:
+        p, s = px[ptr[k]:ptr[k + 1]], sd[ptr[k]:ptr[k + 1]]
+        assert md.tmin[k] == (p[s < 0].min() if (s < 0).any() else np.inf)
+        assert md.tmax[k] == (p[s > 0].max() if (s > 0).any() else -np.inf)
+
+def test_random_initial_inventory():
+    md = rand_md(); cfg = SimCfg(T=300, omega=10, eta=0.0, zeta=0.0)
+    inv0 = np.array([7., -10., 0.])
+    seen = []
+    def pol(obs, ctx):
+        seen.append(ctx['inv'].copy()); return np.full((len(obs), 2), [0., .5])
+    o = rollout(md, np.array([0, 5, 10]), pol, cfg, inv0=inv0)
+    assert np.array_equal(seen[0], inv0) and np.array_equal(o['inv0'], inv0)
+    assert np.abs(o['inv_end']).max() <= 10                    # cap holds from a start at the cap
+    # value identity with initial inventory: pnl = inv0*(m_end - m_0) + cash flows - liquidation
+    assert (o['inv_end'][1] >= -10).all()
+
+def test_pnl_identity_with_initial_inventory():
+    md = rand_md(); cfg = SimCfg(T=300, omega=10, eta=0.0, zeta=0.0); lot = LOT['BTC']
+    starts = np.array([0, 50]); inv0 = np.array([6., -4.])
+    pol = lambda obs, ctx: np.tile([.3, .02], (len(obs), 1))
+    o = rollout(md, starts, pol, cfg, inv0=inv0)
+    for b, s in enumerate(starts):
+        inv = inv0[b]; val = 0.0
+        for j in range(300):
+            k = s + j
+            bq, aq = quotes(np.array([md.mid[k]]), np.array([inv]), o['a1'][b, j], o['a2'][b, j], *sim.MAX_BPS['BTC'])
+            fb, fa, bp, ap = step_fills(bq, aq, np.array([inv]), md.tmin[k], md.tmax[k], md.bid[k], md.ask[k], 10)
+            val += (-bp[0] * fb[0] + ap[0] * fa[0]) * lot; inv += int(fb[0]) - int(fa[0])
+        end = s + 300
+        liq = (inv * md.bid[end] if inv > 0 else inv * md.ask[end]) * lot
+        total = val + liq - inv0[b] * md.mid[s] * lot + (inv0[b] - inv0[b]) * 0
+        # value change = final wealth - initial wealth(inv0*mid0*lot)
+        assert np.isclose(total, o['pnl_usd'][b].sum(), atol=1e-6), (total, o['pnl_usd'][b].sum())

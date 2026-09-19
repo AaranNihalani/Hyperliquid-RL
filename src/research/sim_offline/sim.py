@@ -13,13 +13,17 @@ Conventions (all documented deviations/choices):
    DP = dP - max(0, eta*dP), IP = zeta*inv1^2 (lots), R = DP + TP - IP.  DP, TP are converted to bps of one lot's
    notional (x1e4/(lot*mid0)).  On the last tick the remaining inventory is closed at the touch of tick k+1 and the
    cost (mid1 - bid1 or ask1 - mid1 per lot) is added to dP (and terminal=1).
- * Value starts at 0.  fee_bps charged on filled notional (default 0 as in Guo; per fill, in bps of fill price).
+ * Value starts at 0; episodes may start with a given integer inventory inv0 (lots; state shows it, the terminal liquidation closes it).  fee_bps charged on filled notional (default 0 as in Guo; per fill, in bps of fill price).
 """
 from dataclasses import dataclass
 import numpy as np
 from .market import LOT, COINS, T_EP, N_STATIC, IDX_RV5
 
-MAX_BPS = {'BTC': (10.0, 20.0), 'ETH': (15.0, 30.0), 'SOL': (20.0, 40.0)}  # (max_bias, max_spread); see README in gen log
+import json as _json
+from pathlib import Path as _P
+# (max_bias, max_spread) in bps, derived from data by derive_max_bps.py -> experiments/sim_offline/MAX_BPS_v2.json
+_J = _json.load(open(_P(__file__).resolve().parents[3] / 'experiments/sim_offline/MAX_BPS_v2.json'))['max_bps']
+MAX_BPS = {c: (v['max_bias'], v['max_spread']) for c, v in _J.items()}
 
 
 @dataclass
@@ -72,12 +76,13 @@ def step_fills(bid_q, ask_q, inv, tmin, tmax, bid_t, ask_t, omega):
     return fb, fa, bpx, apx
 
 
-def rollout(md, starts, policy, cfg=None, keep=True):
+def rollout(md, starts, policy, cfg=None, keep=True, inv0=None):
     """policy(obs (B,D), ctx dict) -> (B,2) actions in [0,1].  Episodes are independent (start inv 0, value 0)."""
     cfg = cfg or SimCfg()
     coin = md.coin; lot = LOT[coin]; mb, ms = cfg.mb(coin)
     B = len(starts); T = cfg.T
-    inv = np.zeros(B)
+    inv = np.zeros(B) if inv0 is None else np.asarray(inv0, float).copy()
+    out_inv0 = inv.copy()
     out = {k: np.zeros((B, T), np.float32) for k in ('a1', 'a2', 'rew', 'dp', 'tp', 'ip', 'pnl_usd', 'inv_end', 'nfill', 'spread_bps_q')}
     out['term'] = np.zeros((B, T), np.float32); out['term'][:, -1] = 1
     if keep:
@@ -111,6 +116,7 @@ def rollout(md, starts, policy, cfg=None, keep=True):
         out['pnl_usd'][:, j] = dp_usd; out['inv_end'][:, j] = inv1; out['nfill'][:, j] = fb.astype(int) + fa.astype(int)
         out['spread_bps_q'][:, j] = (aq - bq) / m0 * 1e4
         inv = inv1
+    out['inv0'] = out_inv0
     if keep:
         out['obs'] = obs_all
     return out

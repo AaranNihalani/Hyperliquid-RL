@@ -6,7 +6,7 @@ Tick k <-> time tick_ns[k] (LOB v2 file grid, 06:00 UTC day windows).  Decision 
     features._win_sum gives sum x[k-w:k]),
   * RV / RSI recomputed here from the CORRECTED v2 mid using ticks <= k (the cache's copy was built from the
     corrupt snapshots).
-Fills happen against real trades printed in bin k = [tick k, tick k+1) (cache tr_ptr CSR): tmin[k], tmax[k].
+Fills happen against real trades printed in bin k = [tick k, tick k+1) (cache tr_ptr CSR): tmin[k] = lowest SELL-aggressor px (hits bids), tmax[k] = highest BUY-aggressor px (hits asks).
 """
 import sys, time
 from pathlib import Path
@@ -45,11 +45,12 @@ class MarketDay:
         self.mid_f = mid
         # trades per second bin
         ptr, px = z['tr_ptr'], z['tr_px']
-        cnt = np.diff(ptr)
+        side = z['tr_side']
+        kbin = np.repeat(np.arange(T), np.diff(ptr))
+        # side-aware: a resting BID is hit only by SELL-aggressor prints, a resting ASK only by BUY-aggressor prints
         self.tmin = np.full(T, np.inf); self.tmax = np.full(T, -np.inf)
-        nz = np.nonzero(cnt > 0)[0]
-        if len(nz):
-            self.tmin[nz] = np.minimum.reduceat(px, ptr[nz]); self.tmax[nz] = np.maximum.reduceat(px, ptr[nz])
+        sell = side < 0; buy = side > 0
+        np.minimum.at(self.tmin, kbin[sell], px[sell]); np.maximum.at(self.tmax, kbin[buy], px[buy])
         # static causal features
         osi = z['dyn'][:, :18].astype(np.float64)
         ret = np.zeros(T); ret[1:] = np.diff(np.log(mid))
@@ -71,6 +72,15 @@ class MarketDay:
         F = pd.DataFrame(F).ffill().fillna(0).to_numpy()
         self.F = F.astype(np.float32)
         assert self.F.shape[1] == N_STATIC
+
+    def episode_starts_nonoverlap(self, n, rng):
+        """Up to n non-overlapping (gap-free) episode windows, random phase, for evaluation."""
+        step = T_EP + 2
+        ph = int(rng.integers(0, step))
+        cand = np.arange(MIN_LOOKBACK + ph, self.T - T_EP - 1, step)
+        bad = np.cumsum(~self.valid)
+        cand = cand[(bad[cand + T_EP + 1] - bad[cand]) == 0]
+        return rng.permutation(cand)[:n]
 
     def episode_starts(self, n, rng):
         """Random starts with a full lookback and all book ticks of the episode (+1) valid."""

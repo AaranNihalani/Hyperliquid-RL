@@ -15,7 +15,7 @@ from src.agents.cql_trainer import build_cql_config, assert_scaled_inputs_sane
 def log(m): print(f"[{time.strftime('%H:%M:%S')}] {m}", flush=True)
 
 
-def load(dirs, max_n=None, seed=0):
+def load(dirs):
     files = sorted(sum([glob.glob(f'{d}/*_*.npz') for d in dirs], []))
     O, A, R, T = [], [], [], []
     for f in files:
@@ -34,23 +34,12 @@ def main():
     p.add_argument('--critic-lr', type=float, default=None)
     p.add_argument('--conservative-weight', type=float, default=None)
     p.add_argument('--temperature', type=float, default=None)
-    p.add_argument('--max-episodes', type=int, default=None, help='smoke: keep only the first N episodes of every file')
     p.add_argument('--seed', type=int, default=42)
     p.add_argument('--device', default='cuda:0')
     a = p.parse_args()
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
     d3rlpy.seed(a.seed); torch.manual_seed(a.seed)
     obs, act, rew, term, files = load(a.data)
-    if a.max_episodes:
-        keep = np.zeros(len(rew), bool)
-        for s in range(0, len(rew), 1):
-            break
-        ep_id = np.arange(len(rew)) // 300
-        # first max_episodes per file: files are concatenated; rebuild per-file offsets
-        off = 0; keep[:] = False
-        for f in files:
-            n = int(np.load(f)['rew'].shape[0]); keep[off: off + a.max_episodes * 300] = True; off += n
-        obs, act, rew, term = obs[keep], act[keep], rew[keep], term[keep]
     log(f'{len(rew):,} transitions from {len(files)} files; reward mean/std {rew.mean():.3f}/{rew.std():.3f}; term frac {term.mean():.5f}')
     ds = MDPDataset(observations=obs, actions=act, rewards=rew, terminals=term, timeouts=np.zeros_like(term),
                     action_space=ActionSpace.CONTINUOUS, action_size=2)

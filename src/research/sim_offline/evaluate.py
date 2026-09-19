@@ -18,10 +18,17 @@ def boot(x, n=2000, seed=0):
     return float(x.mean()), float(np.percentile(m, 2.5)), float(np.percentile(m, 97.5))
 
 
+def paired(x, y, n=4000, seed=0):
+    """Bootstrap CI of mean(x - y) over the SAME (non-overlapping) episodes."""
+    d = np.asarray(x) - np.asarray(y); r = np.random.default_rng(seed)
+    m = d[r.integers(0, len(d), (n, len(d)))].mean(1)
+    return float(d.mean()), float(np.percentile(m, 2.5)), float(np.percentile(m, 97.5))
+
+
 def summarize(o):
     R = o['rew'].sum(1); pnl = o['pnl_usd'].sum(1); tp = o['tp'].sum(1)
     dpnl = o['dp'].sum(1)
-    return dict(R=boot(R), pnl_usd=boot(pnl), tp=boot(tp), sharpe_R=float(R.mean() / (R.std() + 1e-12)),
+    return dict(_R=R.tolist(), R=boot(R), pnl_usd=boot(pnl), tp=boot(tp), sharpe_R=float(R.mean() / (R.std() + 1e-12)),
                 fills=float(o['nfill'].sum(1).mean()), inv_std=float(o['inv_end'].std()), mean_abs_inv=float(np.abs(o['inv_end']).mean()),
                 mean_spread_bps=float(o['spread_bps_q'].mean()))
 
@@ -54,13 +61,13 @@ def q_sensitivity(algo, md, starts, n=2000, seed=0, g=11):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--model', required=True); p.add_argument('--out', required=True)
-    p.add_argument('--days', nargs='+', default=['2025-12-11', '2025-12-10']); p.add_argument('--episodes', type=int, default=1000)
+    p.add_argument('--days', nargs='+', default=['2025-12-11', '2025-12-10']); p.add_argument('--episodes', type=int, default=270, help='max non-overlapping episodes per coin-day (~275 fit in a day)')
     a = p.parse_args()
     algo = d3rlpy.load_learnable(a.model, device='cuda:0')
     rng = np.random.default_rng(123); res = {}
     for day in a.days:
         for coin in COINS:
-            md = MarketDay(coin, day); st = md.episode_starts(a.episodes, rng); r = {}
+            md = MarketDay(coin, day); st = md.episode_starts_nonoverlap(a.episodes, rng); r = {}
             pols = {'learned': learned(algo), 'random': P.random_policy(np.random.default_rng(1)), 'AS(g=.5,k=.5)': P.as_policy(.5, .5),
                     'AS(g=2,k=1)': P.as_policy(2, 1)}
             grid = {}
@@ -78,6 +85,10 @@ def main():
             inv_prev = np.concatenate([np.zeros((len(st), 1)), o['inv_end'][:, :-1]], 1).ravel()
             bins = np.clip(np.round(inv_prev), -6, 6)
             r['binned_by_sim_inv'] = {int(b): dict(A1=float(o['a1'].ravel()[bins == b].mean()), A2=float(o['a2'].ravel()[bins == b].mean()), n=int((bins == b).sum())) for b in np.unique(bins)}
+            learned_R = np.array(r['learned']['_R'])
+            r['paired_diff_learned_minus'] = {k: paired(learned_R, np.array(v['_R'])) for k, v in r.items() if isinstance(v, dict) and '_R' in v and k != 'learned'}
+            for v in r.values():
+                if isinstance(v, dict): v.pop('_R', None)
             res[f'{day}_{coin}'] = r
             print(day, coin, {k: (v['R'][0] if isinstance(v, dict) and 'R' in v else None) for k, v in r.items() if isinstance(v, dict) and 'R' in v}, flush=True)
     json.dump(res, open(a.out, 'w'), indent=1)

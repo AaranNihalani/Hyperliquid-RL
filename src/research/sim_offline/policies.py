@@ -8,6 +8,12 @@ DEFAULT_MIX = {'uniform_k1': .10, 'uniform_k5': .10, 'uniform_k20': .10, 'ou': .
 
 
 class BehaviourMix:
+    def _draw(self, n):
+        """A1 uniform on [0,1]; A2 = u^2 (density concentrated at small spreads where fills occur; spans [0,1])."""
+        u = self.rng.random((n, 2)); u[:, 1] = u[:, 1] ** 1.15
+        u[:, 0] = np.where(self.rng.random(n) < 0.3, 0.0, u[:, 0] ** 2)   # 30% no skew: lets |inventory| build up
+        return u
+
     """Each episode draws one family (by `mix` shares) and its own parameters."""
 
     def __init__(self, B, rng, mix=None):
@@ -18,13 +24,15 @@ class BehaviourMix:
         self.names = names
         self.B = B
         self.k = np.array([{'uniform_k1': 1, 'uniform_k5': 5, 'uniform_k20': 20}.get(names[f], 1) for f in self.fam])
-        self.cur = rng.random((B, 2))
+        self.cur = self._draw(B)
         self.x = rng.standard_normal((B, 2))
         self.theta = np.exp(rng.uniform(np.log(0.01), np.log(0.3), B))       # OU mean reversion per tick
-        grid = np.linspace(0, 1, 11)
-        self.const = np.column_stack([rng.choice(grid, B), rng.choice(grid, B)])
-        self.g = np.exp(rng.uniform(np.log(0.05), np.log(5.0), B))           # AS risk aversion
-        self.kappa = np.exp(rng.uniform(np.log(0.05), np.log(2.0), B))
+        g1 = np.array([0, 0, 0, .05, .1, .2, .35, .5, .75, 1.0])
+        g2 = np.array([0, .01, .02, .04, .07, .1, .15, .2, .3, .45, .65, 1.0])   # dense where fills happen
+        self.const = np.column_stack([rng.choice(g1, B), rng.choice(g2, B)])
+        # AS risk aversion / order-arrival decay, rescaled so quoted spreads fall in the fill range (~0.2-3 bps)
+        self.g = np.exp(rng.uniform(np.log(0.001), np.log(0.03), B))
+        self.kappa = np.exp(rng.uniform(np.log(2.0), np.log(30.0), B))
         self.noise = np.where(rng.random(B) < 0.5, rng.uniform(0, 0.1, B), 0.0)
         self.fam_names = np.array(names)[self.fam]
 
@@ -38,10 +46,10 @@ class BehaviourMix:
         if j == 0:
             pass
         resample = (j % self.k) == 0
-        self.cur = np.where(resample[:, None], rng.random((B, 2)), self.cur)
+        self.cur = np.where(resample[:, None], self._draw(B), self.cur)
         # OU in latent normal space, action = Phi(x) (uniform marginal)
         self.x = self.x + self.theta[:, None] * (0 - self.x) + np.sqrt(2 * self.theta)[:, None] * rng.standard_normal((B, 2))
-        ou = norm.cdf(self.x)
+        ou = norm.cdf(self.x); ou[:, 1] = ou[:, 1] ** 1.15; ou[:, 0] = ou[:, 0] ** 2
         # Avellaneda-Stoikov-like in bps: delta = g*|q|*sig^2*tau, spread = g*sig^2*tau + (2/g) ln(1+g/kappa)
         sig = np.maximum(ctx['rv5'], 0.05) / np.sqrt(300.0)          # bps per sqrt(sec), from causal 5m RV
         tau = (ctx['T'] - j)
