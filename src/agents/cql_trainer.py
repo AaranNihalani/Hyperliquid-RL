@@ -147,3 +147,17 @@ def build_cql_config(dataset: MDPDataset = None, critic_learning_rate: float = N
         # regardless of target magnitude.
         q_func_factory=QRQFunctionFactory(),
     )
+
+
+def assert_scaled_inputs_sane(policy, obs, min_width: float = 1e-3):
+    """Fail loudly if any observation column has a degenerate fitted scaler range (width below
+    min_width) and takes a value outside it. That is what silently produced ~1e6 inputs and
+    saturated/diverged outputs when a level was absent from the training split (Report 03
+    Section 3.14). Genuinely heavy-tailed columns (e.g. inventory) are not flagged."""
+    sc = policy.observation_scaler
+    lo, hi = np.asarray(sc.minimum).ravel(), np.asarray(sc.maximum).ravel()
+    degenerate = (hi - lo) < min_width
+    bad = degenerate & ((obs < lo).any(0) | (obs > hi).any(0))
+    if bad.any():
+        raise ValueError(f"observation columns {np.where(bad)[0].tolist()} have a degenerate scaler "
+                         f"range (<{min_width}) and take values outside it; refusing to evaluate")

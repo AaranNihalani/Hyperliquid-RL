@@ -29,6 +29,7 @@ REPO = Path(__file__).resolve().parent.parent.parent.parent
 sys.path.insert(0, str(REPO))
 
 from src.agents.rl_dataset import MANIFEST
+from src.agents.cql_trainer import assert_scaled_inputs_sane
 from src.agents.state_builder import build_secondary_observations, build_primary_observations
 
 N_BINS = 10
@@ -112,6 +113,7 @@ def main():
                 size_mean, size_std, size_max = size_scaler_cache[coin]
                 obs = build_primary_observations(ep, encoder, size_mean, size_std, size_max=size_max,
                                                   date=row['date'], coin=coin, device='cpu')
+            assert_scaled_inputs_sane(cql, obs)
             actions = cql.predict(obs)
             for b in range(N_BINS):
                 mask = bins == b

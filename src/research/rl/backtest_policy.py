@@ -25,6 +25,7 @@ REPO = Path(__file__).resolve().parent.parent.parent.parent
 sys.path.insert(0, str(REPO))
 
 import numpy as np
+from src.agents.cql_trainer import assert_scaled_inputs_sane
 import pandas as pd
 
 from src.data.read_data import read_trades
@@ -172,6 +173,7 @@ def run_policy_backtest(policy, date: str, coin: str, mode: str, encoder=None,
             np.full((end - i, 1), q, dtype=np.float32),
             tail_rest[i:end],
         ], axis=1)
+        assert_scaled_inputs_sane(policy, chunk_obs)
         actions = policy.predict(chunk_obs)
 
         for j in range(i, end):

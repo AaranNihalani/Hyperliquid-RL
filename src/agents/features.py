@@ -24,30 +24,20 @@ N_DOW = 7
 
 
 def one_hot_calendar_features(df: pd.DataFrame) -> np.ndarray:
-    """df must have integer 'hour' (0-23) and 'dow' (0-6) columns. Returns (len(df), 31) float32
-    array: columns 0-23 are the hour one-hot, columns 24-30 are the day-of-week one-hot."""
+    """df must have an integer 'hour' (0-23) column. Returns (len(df), 24) float32 hour-of-day
+    one-hot. Day-of-week is deliberately NOT encoded: under the rolling 3-day-train/1-day-test
+    split the test weekday never appears in training, so its input weights would never be trained
+    (Report 03 Section 3.14)."""
     hour = df['hour'].to_numpy()
-    dow = df['dow'].to_numpy()
     if hour.min() < 0 or hour.max() > 23:
         raise ValueError(f"hour out of [0,23] range: min={hour.min()}, max={hour.max()}")
-    if dow.min() < 0 or dow.max() > 6:
-        raise ValueError(f"dow out of [0,6] range: min={dow.min()}, max={dow.max()}")
-
     hour_oh = np.zeros((len(df), N_HOURS), dtype=np.float32)
     hour_oh[np.arange(len(df)), hour] = 1.0
-    dow_oh = np.zeros((len(df), N_DOW), dtype=np.float32)
-    dow_oh[np.arange(len(df)), dow] = 1.0
-    return np.concatenate([hour_oh, dow_oh], axis=1)
+    return hour_oh
 
 
 if __name__ == '__main__':
     REPO = Path(__file__).resolve().parent.parent.parent
-    df = pd.read_parquet(REPO / 'data/processed/episodes/2025-12-01_BTC_h06_70ms.parquet',
-                          columns=['hour', 'dow'])
+    df = pd.read_parquet(REPO / 'data/processed/episodes/2025-12-01_BTC_h06_70ms.parquet', columns=['hour'])
     feats = one_hot_calendar_features(df)
-    print(f"shape: {feats.shape}")
-    print(f"hour column check: all rows are hour=6 -> column 6 should be all 1s, others all 0s")
-    print(f"  column 6 sum: {feats[:, 6].sum()} (should equal {len(df)})")
-    print(f"  other hour columns sum: {feats[:, [h for h in range(24) if h != 6]].sum()} (should be 0)")
-    print(f"  dow columns sum per column: {feats[:, 24:].sum(axis=0)}")
-    print(f"  each row sums to 2 (one hour + one dow): {np.allclose(feats.sum(axis=1), 2.0)}")
+    print(feats.shape, feats[:, 6].sum() == len(df), feats.sum(axis=1).min() == 1.0)

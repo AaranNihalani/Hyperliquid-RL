@@ -29,6 +29,7 @@ REPO = Path(__file__).resolve().parent.parent.parent.parent
 sys.path.insert(0, str(REPO))
 
 from src.agents.rl_dataset import MANIFEST
+from src.agents.cql_trainer import assert_scaled_inputs_sane
 from src.agents.state_builder import build_secondary_observations
 
 
@@ -85,6 +86,7 @@ def main():
     log(f"\n=== Q(s, actor's own action) across {args.n_state_sensitivity_samples} diverse real states ===")
     idx2 = rng.choice(len(obs), size=args.n_state_sensitivity_samples, replace=False)
     obs2 = obs[idx2]
+    assert_scaled_inputs_sane(cql, obs2)
     actions2 = cql.predict(obs2)
     q2 = cql.predict_value(obs2, actions2)
     # median/IQR, not mean/std: a handful of extreme real states (bimodal inventory, rare

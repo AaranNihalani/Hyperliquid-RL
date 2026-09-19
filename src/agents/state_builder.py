@@ -6,7 +6,7 @@ features), so this module builds that shared part once and lets the order-book s
 
 Concatenation order (not specified in Report 02 -- fixed here as one canonical choice, documented
 rather than left implicit):
-    [order_book_component] + [inventory, time_in_episode_s] + [one-hot hour+dow (31)]
+    [order_book_component] + [inventory, time_in_episode_s] + [one-hot hour (24)]
     + [recent_vol, vol_regime]
 
 order_book_component is:
@@ -19,7 +19,7 @@ order_book_component is:
                regime groups" while also substituting "recent volatility, recent order-flow
                intensity, recent mid-price return" for the encoder), not a bug introduced here.
 
-Total dims: primary = 64 + 2 + 31 + 2 = 99. secondary = 3 + 2 + 31 + 2 = 38.
+Total dims: primary = 64 + 2 + 24 + 2 = 92. secondary = 3 + 2 + 24 + 2 = 31. (Day-of-week one-hot removed: Report 03 Sec 3.14.)
 """
 
 import numpy as np
@@ -27,15 +27,15 @@ import pandas as pd
 
 from src.agents.features import one_hot_calendar_features
 
-PRIMARY_OBS_DIM = 99
-SECONDARY_OBS_DIM = 38
+PRIMARY_OBS_DIM = 92
+SECONDARY_OBS_DIM = 31
 
 
 def _shared_tail(df: pd.DataFrame) -> np.ndarray:
-    """The [inventory, time_in_episode_s] + one-hot(31) + [recent_vol, vol_regime] block, common
-    to both agents. Returns (len(df), 35) float32."""
+    """The [inventory, time_in_episode_s] + one-hot hour(24) + [recent_vol, vol_regime] block, common
+    to both agents. Returns (len(df), 28) float32."""
     agent = df[['inventory', 'time_in_episode_s']].to_numpy(dtype=np.float32)
-    calendar = one_hot_calendar_features(df)  # (n, 31)
+    calendar = one_hot_calendar_features(df)  # (n, 24)
     regime = df[['recent_vol', 'vol_regime']].to_numpy(dtype=np.float32)
     return np.concatenate([agent, calendar, regime], axis=1)
 
@@ -44,7 +44,7 @@ def build_secondary_observations(df: pd.DataFrame) -> np.ndarray:
     """Handcrafted-feature ([I]) observation vector. df must have the standard episode columns
     (recent_vol, recent_intensity, recent_return, inventory, time_in_episode_s, hour, dow,
     vol_regime) -- i.e. an episode parquet file loaded as-is, no extra computation needed.
-    Returns (len(df), 38) float32."""
+    Returns (len(df), 31) float32."""
     handcrafted = df[['recent_vol', 'recent_intensity', 'recent_return']].to_numpy(dtype=np.float32)
     return np.concatenate([handcrafted, _shared_tail(df)], axis=1)
 
@@ -59,7 +59,7 @@ def build_primary_observations(df: pd.DataFrame, encoder, size_mean: float, size
     clean-universe days have coverage). size_mean/size_std/size_max must come from the SAME
     get_size_scaler(coin) call, matching whichever NORM_SCHEME the loaded encoder checkpoint was
     trained under (see encoder_bridge.get_size_scaler's docstring).
-    Returns (len(df), 99) float32."""
+    Returns (len(df), 92) float32."""
     from src.agents.encoder_bridge import per_second_embeddings, broadcast_to_rl_ticks
     second_embeddings = per_second_embeddings(encoder, date, coin, size_mean, size_std,
                                                size_max=size_max, device=device)
