@@ -57,8 +57,12 @@ print(day_agg[day_agg['coin'] == 'BTC'].groupby('dow_name').size().reindex(
 # Exclude weekends
 # ---------------------------------------------------------------------------
 weekday_agg = day_agg[day_agg['dow'] < 5].copy()
-print(f"\nWeekday trading days: {weekday_agg['trading_day'].nunique()} "
-      f"(expect 22, per the supervisor's own count)")
+print(f"\nWeekday trading days: {weekday_agg['trading_day'].nunique()} (expected 22)")
+# The three suspect holiday days (Report 01 Section 5: bottom third of both volume and volatility on every
+# coin) are excluded from the tercile classification, leaving the 19-day clean universe.
+EXCLUDED_HOLIDAYS = pd.to_datetime(['2025-12-24', '2025-12-25', '2025-12-30'])
+weekday_agg = weekday_agg[~weekday_agg['trading_day'].isin(EXCLUDED_HOLIDAYS)].copy()
+print(f"Clean trading days after excluding the holiday days: {weekday_agg['trading_day'].nunique()} (expected 19)")
 
 # ---------------------------------------------------------------------------
 # Special-day check: Dec 24, 25, 31 (and the trading day started on those dates)

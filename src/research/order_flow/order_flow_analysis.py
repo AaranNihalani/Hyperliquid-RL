@@ -54,6 +54,13 @@ minute_int = pd.read_parquet(OUT_DIR / 'of_minute_intensity.parquet')
 hourly['date'] = pd.to_datetime(hourly['date'])
 hourly['dow'] = hourly['date'].dt.dayofweek  # 0=Mon
 acf_fit['date'] = pd.to_datetime(acf_fit['date'])
+# Use the ceiling-corrected exponent and significant-lag count where a refit exists (Report 01, Section 9):
+# fits that hit the 5,000-lag ceiling were refitted to a larger maximum lag.
+_corr = pd.read_csv(OUT_DIR / 'of_gamma_ceiling_corrections.csv')
+_corr['date'] = pd.to_datetime(_corr['date'])
+acf_fit = acf_fit.merge(_corr[['date', 'coin', 'gamma_corrected', 'n_sig_lags_corrected']], on=['date', 'coin'], how='left')
+acf_fit['gamma'] = acf_fit['gamma_corrected'].fillna(acf_fit['gamma'])
+acf_fit['n_sig_lags'] = acf_fit['n_sig_lags_corrected'].fillna(acf_fit['n_sig_lags'])
 
 # ---------------------------------------------------------------------------
 # 1. Intraday periodicity
