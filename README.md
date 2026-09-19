@@ -27,11 +27,13 @@ src/
   research/        analysis pipelines, one subpackage per topic
     market_makers/   market-maker identification (Report 00)
     order_flow/       order-flow regime characterization (Report 01)
-    lob/              limit order book reconstruction
+    lob/              limit order book reconstruction (lob_reconstruction_v2.py: corrected 1 s snapshots)
     benchmark/        Avellaneda-Stoikov benchmark
-    episodes/         RL episode dataset construction
+    episodes/         RL episode corpus (episode_construction_v2.py: 1 s, causal, raw quantities)
     encoder/          order-book encoder pretraining (Report 03)
-    rl/               RL training pilot and backtest harness
+    rl/               legacy RL training pilot, backtest harness and inventory-skew diagnostics
+    logged_offline/   Guo-design offline Cal-QL on real logged market-maker data, with replay evaluation
+    time_travel/      replica of Ragel & Challet's consistent-time-travel Q-learning market maker
     eda.py
   agents/          RL agent library: CQL/Cal-QL config, dataset construction, state builders,
                    handcrafted features, encoder bridge
@@ -51,7 +53,7 @@ scripts/
   download_data.sh   raw data download
 data/              raw + derived data (gitignored, see below)
 PLAN.md            current project status and forward plan
-run_full_pipeline.sh   rebuilds the episode corpus and trains the secondary agent end to end
+run_full_pipeline.sh   legacy script for the original (pre-audit) pipeline; see PLAN.md for the current one
 ```
 
 ## Setup
