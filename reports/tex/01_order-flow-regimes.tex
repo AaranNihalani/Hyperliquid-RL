@@ -80,6 +80,10 @@
 \end{center}
 \vspace{0.4em}\hrule\vspace{0.8em}
 
+\begin{abstract}
+\noindent This report characterises the temporal structure of the order flow in which the market makers of Report 00 operate, so that the episode boundaries, regime labels and features of the offline reinforcement-learning design (Report 02) rest on measurement. It uses a month of trades and order-status events for Hyperliquid's BTC, ETH and SOL perpetuals. Trade volume has a strong diurnal pattern (Kruskal-Wallis and Friedman tests reject equal hourly volume, $p<10^{-18}$ for all three coins) and a weekday pattern that is nominally significant in each coin ($p=0.010$ to $0.027$) but rests on only four to five days per weekday. The volume trough falls at 06:00 UTC for BTC, 07:00 for ETH and 11:00 for SOL, and a single 06:00 UTC day boundary is adopted for comparability across coins, giving a universe of clean trading days that is split into volatility terciles per coin. Message intensity averages 51{,}687, 29{,}774 and 14{,}332 accepted-order events per minute for BTC, ETH and SOL. Trade-sign autocorrelation decays as a power law in event time, which sets a persistence horizon of roughly 10 to 15 minutes. A simultaneous zero-count gap in the capture pipeline affects 0.82\% of coin-minutes and is assessed inline. Descriptive tests drawn from the recent microstructure literature (co-trading among market makers, order sizes, resting-order age at fill, touch-improving orders, rejected post-only flow) find no over-representation of trading among market makers and an inconclusive sniping test, and a one-week Binance pilot finds that Binance leads Hyperliquid's price by about 0.7 seconds, with an unresolved question of whether that lag is genuine or a timestamp delay.
+\end{abstract}
+
 \section{Motivation}
 
 Report 00 identified a high-confidence market-maker candidate set (169 address-coin rows, 100 distinct addresses) using within-month heuristics. Turning that population into training episodes for an offline RL agent requires a further step: characterizing the temporal structure of the market these candidates operate in, so that episode boundaries, regime labels, and state features are grounded in measured properties of the order flow rather than chosen arbitrarily. This report performs that characterization and is the empirical basis for Report 02's environment and training design.
@@ -336,6 +340,7 @@ The supervisor's suggestion of a synchronised external price feed rests on the e
 \section*{References}
 \begin{thebibliography}{99}
 \small
+\bibitem{barone} D.~Barone and F.~Lillo. Trading in the sunshine or in the shade: market impact and adverse selection on Hyperliquid. arXiv:2606.15715, 2026.
 \bibitem{cartea} \'A.~Cartea, P.~Chang and R.~Graumans. Anonymity, signaling, and collusion in limit order books. SSRN working paper, version of 30 June 2025.
 \bibitem{albers_open} J.~Albers, M.~Cucuringu, S.~Howison and A.~Y.~Shestopaloff. An open book: Level~4 order book data from the Hyperliquid exchange. SSRN working paper, 2026 (doi:10.2139/ssrn.6465720); dataset on Zenodo.
 \bibitem{albers_neutrinos} J.~Albers, M.~Cucuringu, S.~Howison and A.~Y.~Shestopaloff. The ``neutrinos'' of the order book: pervasive, weakly interacting order flow and its consequences. SSRN working paper, 2026.

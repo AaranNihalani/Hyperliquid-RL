@@ -81,6 +81,10 @@
 \end{center}
 \vspace{0.4em}\hrule\vspace{0.8em}
 
+\begin{abstract}
+\noindent Hyperliquid's Level-4 order data carry pseudonymous trader identifiers but no labels, so market makers must be identified from behaviour. This report scores 16{,}890 address-coin pairs that pass an activity floor (out of 149{,}266) on seven heuristics (maker ratio, post-only share, two-sided coverage, quote uptime, active days, inventory turnover and order lifetime), combined by percentile rank into a composite score. The top 1\% (169 address-coin rows, 100 distinct addresses, 596.5 million order events and 8.35 million trades) is adopted as the candidate set, with a median maker ratio of effectively 1.000 and activity on every day of the month at the median. With no ground truth, the set is validated internally: it retains 72 to 85\% overlap under alternative weights, KMeans separates two clusters (silhouette 0.238), an HDBSCAN cross-check places 50.9\% of the candidates in one dense elite sub-cluster and the rest in noise, and the identification is consistent across the three coins. The set has three limits that the report quantifies: the score does not measure quote tightness (about 45\% of a median candidate's quoting seconds have both sides within 10 basis points of the mid), single addresses can bundle several strategies, and a class of sub-second passive quoters ranks below the cutoff (114 of 155 screened) and is poorly represented.
+\end{abstract}
+
 \section{Motivation}
 
 Albers et al.\ note that Level-4 order data with pseudonymous trader identifiers ``supports classification of the entire trader population into behavioural archetypes: market makers, directional speculators, arbitrageurs, TWAP executors, and others,'' but stop short of doing so. This report addresses the market-maker subset of that classification using a heuristic, no-ground-truth approach: no labels exist in the dataset, so every claim below is validated internally (statistical separation, unsupervised clustering, cross-coin consistency, and visual inspection) rather than against a held-out answer key. The output (a set of high-confidence market-maker addresses) is intended as training data for the offline reinforcement-learning agents that are the project's eventual deliverable, so the emphasis throughout is \emph{reliability of the identified set}, not a complete taxonomy of every archetype.
@@ -364,5 +368,11 @@ The composite score rewards quote uptime and two-sided coverage, so an address t
   \item \textbf{Sub-second quoters are poorly represented.} Fast passive quoters that hold one side at a time rank below the cutoff (114 of 155 in the scored universe), and even the nearest 19 are two-sided in a small fraction of one-second snapshots although they fill often (Section~\ref{sec:fast-makers}); the candidate set and the one-second corpus built from it underrepresent this class.
   \item \textbf{Weakest heuristics.} Inventory turnover ratio and median order lifetime were the least cleanly separated of the seven (Fig.~\ref{fig:heuristics}) and carry the lowest composite weights (0.07, 0.03) accordingly.
 \end{itemize}
+
+\section*{References}
+\begin{thebibliography}{99}
+\small
+\bibitem{albers_open} J.~Albers, M.~Cucuringu, S.~Howison and A.~Y.~Shestopaloff. An open book: Level~4 order book data from the Hyperliquid exchange. SSRN working paper, 2026 (doi:10.2139/ssrn.6465720); dataset on Zenodo.
+\end{thebibliography}
 
 \end{document}
