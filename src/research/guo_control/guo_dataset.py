@@ -295,3 +295,28 @@ def variance_decomposition(rows):
     def share(x): return float(np.cov(x, r)[0, 1] / tot)
     return dict(var_R=float(tot), share_DP=share(dp), share_TP=share(tp), share_negIP=share(ip),
                 var_DP=float(np.var(dp)), var_TP=float(np.var(tp)), var_IP=float(np.var(ip)))
+
+
+def fit_reward_norm(rows, clip_q=0.1):
+    """Per-coin winsorisation bounds (clip_q, 100-clip_q percentiles of the Guo reward) and scale
+    (std of the winsorised reward), fit on TRAIN rows.  Needed because the raw reward is extremely
+    heavy-tailed (single-second |R| up to ~2e4 vs bulk ~1e-2..1), which makes d3rlpy's MinMax reward
+    scaler (fallback to min/max when the IQR is degenerate) squash the bulk of the signal to ~1e-5 of
+    the scaled range.  Deviation from Guo, documented in the run's meta.json."""
+    norm = {}
+    m = rows['is_real'] > 0
+    for i, c in enumerate(COINS):
+        r = rows['rew'][m & (rows['coin'] == i)]
+        lo, hi = np.percentile(r, [clip_q, 100 - clip_q])
+        rc = np.clip(r, lo, hi)
+        norm[c] = (float(lo), float(hi), float(rc.std() + 1e-9))
+    return norm
+
+
+def apply_reward_norm(rows, norm):
+    rows['rew_raw'] = rows['rew'].copy()
+    for i, c in enumerate(COINS):
+        m = rows['coin'] == i
+        lo, hi, sc = norm[c]
+        rows['rew'][m] = np.clip(rows['rew'][m], lo, hi) / sc
+    return rows

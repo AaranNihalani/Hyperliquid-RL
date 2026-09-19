@@ -43,6 +43,7 @@ def main():
     p.add_argument('--bias-q', type=float, default=95.0)
     p.add_argument('--spread-q', type=float, default=95.0)
     p.add_argument('--chunk-end', choices=['terminal', 'timeout'], default='terminal')
+    p.add_argument('--reward-clip-q', type=float, default=0.1, help="per-coin winsorisation percentile + std scaling of R; 0 disables")
     p.add_argument('--gamma', type=float, default=0.99)
     p.add_argument('--n-steps', type=int, default=200000)
     p.add_argument('--steps-per-epoch', type=int, default=5000)
@@ -58,11 +59,16 @@ def main():
 
     t0 = time.time()
     raws, maxima, clip, rows = build(args.fold, args.mode, 'train', args)
+    vd = g.variance_decomposition(rows)              # on the raw Guo reward
+    rnorm = None
+    if args.reward_clip_q > 0:
+        rnorm = g.fit_reward_norm(rows, args.reward_clip_q)
+        g.apply_reward_norm(rows, rnorm)
+        log(f"reward winsorise+scale per coin (lo,hi,scale): {rnorm}")
     ds = g.to_mdp(rows)
-    vd = g.variance_decomposition(rows)
-    meta = dict(args=vars(args), maxima_bps=maxima, clip_fractions=clip, build_stats={k: int(v) for k, v in rows['stats'].items()},
+    meta = dict(args=vars(args), maxima_bps=maxima, reward_norm=rnorm, clip_fractions=clip, build_stats={k: int(v) for k, v in rows['stats'].items()},
                 n_rows=int(len(rows['obs'])), n_transitions=int(ds.transition_count), n_episodes=len(ds.episodes),
-                variance_decomposition=vd, reward_mean_std=[float(rows['rew'].mean()), float(rows['rew'].std())])
+                variance_decomposition=vd, reward_mean_std_after_norm=[float(rows['rew'].mean()), float(rows['rew'].std())])
     json.dump(meta, open(out / 'meta.json', 'w'), indent=1)
     log(f"dataset built in {time.time()-t0:.0f}s: {meta['n_transitions']:,} transitions, {meta['n_episodes']} episodes")
     log(f"maxima (bias_bps, spread_bps): {maxima}")
