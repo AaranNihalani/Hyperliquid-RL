@@ -1,0 +1,29 @@
+import numpy as np, pandas as pd
+from pathlib import Path
+GR = Path("data/binance/grids")
+DAYS = ["2025-12-15","2025-12-16","2025-12-17","2025-12-18","2025-12-19"]
+COINS = ["BTC","ETH","SOL"]
+def lg(v): return np.log(v)
+def load(coin, day, dt):
+    b = pd.read_parquet(GR/f"bn_{coin}_{day}_{dt}.parquet"); h = pd.read_parquet(GR/f"hl_{coin}_{day}_{dt}.parquet")
+    return b, h
+def load_mid(coin, day):
+    m = pd.read_parquet(GR/f"hlmid_{coin}_{day}_1000.parquet")
+    return m
+def ols_hac(y, X, L, add_const=True):
+    """OLS with Newey-West (Bartlett, L lags) covariance. Returns beta, cov, resid, R2."""
+    if add_const: X = np.column_stack([np.ones(len(y)), X])
+    XtX = X.T @ X; b = np.linalg.solve(XtX, X.T @ y); e = y - X @ b
+    u = X * e[:, None]; S = u.T @ u
+    for j in range(1, L+1):
+        G = u[j:].T @ u[:-j]; S += (1 - j/(L+1)) * (G + G.T)
+    A = np.linalg.inv(XtX); cov = A @ S @ A
+    r2 = 1 - (e @ e) / (((y - y.mean())**2).sum())
+    return b, cov, e, r2
+def wald(b, cov, idx):
+    from scipy import stats
+    bb = b[idx]; c = cov[np.ix_(idx, idx)]; w = float(bb @ np.linalg.solve(c, bb))
+    return w, float(stats.chi2.sf(w, len(idx)))
+def lagmat(r, K):
+    """columns r[t-1..t-K] aligned to rows t=K..n-1 ; returns X (n-K,K)"""
+    n = len(r); return np.column_stack([r[K-k:n-k] for k in range(1, K+1)])
