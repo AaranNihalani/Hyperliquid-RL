@@ -89,7 +89,9 @@ def per_second_embeddings(encoder, date, coin, size_mean, size_std, size_max=Non
     mid, features = raw_arrays(df)
     features = apply_size_scaling(features, size_mean, size_std, size_max)
 
-    n_windows = len(mid) - WINDOW - HORIZON + 1
+    # RL inference needs no forward horizon (HORIZON only defines the pretraining label), so every
+    # window that ends inside the day gets an embedding; subtracting HORIZON left the last ticks stale.
+    n_windows = len(mid) - WINDOW + 1
     if n_windows <= 0:
         return pd.Series(dtype=object)
     tick_times = df['tick_time'].to_numpy()[WINDOW - 1: WINDOW - 1 + n_windows]
@@ -111,7 +113,9 @@ def broadcast_to_rl_ticks(second_embeddings: pd.Series, rl_tick_times: pd.Dateti
     first available embedding (the encoder's own WINDOW-1 warm-up ticks) get the first available
     embedding rather than NaN, since an RL episode needs a defined state at every tick."""
     reindexed = second_embeddings.reindex(rl_tick_times, method='ffill')
-    reindexed = reindexed.bfill()  # covers ticks before the first embedding (warm-up window)
+    # Warm-up ticks (first WINDOW-1 s of the trading day, <0.04% of ticks) take the first embedding,
+    # i.e. a window ending up to WINDOW-1 s later. Accepted, bounded, and confined to day starts.
+    reindexed = reindexed.bfill()
     return np.stack(reindexed.to_numpy())
 
 

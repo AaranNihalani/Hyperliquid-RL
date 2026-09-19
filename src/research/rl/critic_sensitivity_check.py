@@ -53,7 +53,10 @@ def main():
         candidate_keys = set(zip(curated['address'], curated['coin']))
 
     manifest = pd.read_parquet(MANIFEST)
-    rows = manifest[(manifest['fold_id'] == args.fold) & (manifest['split'] == 'train')].head(15)
+    rows = manifest[(manifest['fold_id'] == args.fold) & (manifest['split'] == 'train')]
+    # uniform random files across coin/day/hour (manifest order is coin-by-day-by-hour, so .head()
+    # would cover only one day's BTC hours)
+    rows = rows.sample(n=min(15, len(rows)), random_state=0)
     obs_list = []
     for _, row in rows.iterrows():
         coin = row['coin']
@@ -75,13 +78,14 @@ def main():
     state_idx = rng.choice(len(obs), size=args.n_states, replace=False)
 
     log(f"\n=== Q(s, a) vs reservation_offset (bps), half_spread fixed at 50bps, {args.n_states} real states ===")
-    sweep = [-500, -200, -50, 0, 50, 200, 500]
+    sweep = [-200, -100, -50, 0, 50, 100, 200]  # inside the data's support (winsorised training range is far narrower than +-500 bps)
     for si in state_idx:
         s = obs[si:si + 1].repeat(len(sweep), axis=0)
         actions = np.array([[a, 50.0] for a in sweep], dtype=np.float32)
         q = cql.predict_value(s, actions)
         log(f"  state {si}: " + "  ".join(f"a={a:+.0f}:Q={qi:.4f}" for a, qi in zip(sweep, q)))
-        log(f"    range={q.max()-q.min():.6f}  cv={abs(q.std()/q.mean()) if q.mean() != 0 else float('nan'):.6f}")
+        cv = abs(q.std() / q.mean()) if q.mean() != 0 else float('nan')
+        log(f"    range={q.max()-q.min():.6f}  cv={cv:.6f}  -> {'FLAT (action-insensitive)' if cv < 1e-3 else 'action-sensitive'}")
 
     log(f"\n=== Q(s, actor's own action) across {args.n_state_sensitivity_samples} diverse real states ===")
     idx2 = rng.choice(len(obs), size=args.n_state_sensitivity_samples, replace=False)
