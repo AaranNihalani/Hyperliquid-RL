@@ -34,6 +34,7 @@ def decompose():
     for ci, coin in enumerate(COINS):
         md = MarketDay(coin, DAYS[5]); st = md.episode_starts_nonoverlap(270, rng)
         ir = np.random.default_rng(123 + 7 + ci); inv0 = np.where(ir.random(len(st)) < 0.6, ir.integers(-5, 6, len(st)), 0).astype(float)
+        pol['random'] = (P.random_policy(np.random.default_rng(1)), cfg0)   # fresh draw per coin, as in evaluate.py
         for n, (f, cfg) in pol.items():
             o = rollout(md, st, f, cfg, keep=False, inv0=inv0)
             rows.append(dict(coin=coin, policy=n, reward=o['rew'].sum(1).mean(), dampened_pnl=o['dp'].sum(1).mean(), trading_pnl=o['tp'].sum(1).mean(),

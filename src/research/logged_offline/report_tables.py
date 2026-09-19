@@ -67,3 +67,49 @@ for lab_, fn in rows: print(f'{lab_} & ' + ' & '.join(fn(n) for n in ('tight25',
 q = lambda n, k: J[n]['diag'][n]['q_sensitivity'][k]
 print(f"Critic range over actions / s.d. over states ($A_1$; $A_2$) & {q('tight25','range_A1_over_std'):.3f}; {q('tight25','range_A2_over_std'):.3f} & -- & {q('tight10','range_A1_over_std'):.3f}; {q('tight10','range_A2_over_std'):.3f} & -- \\\\")
 print('\\bottomrule\n\\end{tabular}')
+
+# ---- additions from the audit: like-for-like baselines, robustness, behaviour cloning on folds 6-9, pooled real-maker PnL ----
+X = json.load(open(EV / 'validation_extras.json'))
+def xr(c, k, which='all'):
+    v = X[c][k][which]; return f'{v[0]:.1f}' if which == 'flat' else f'{v[0]:.1f} [{v[1]:.1f}, {v[2]:.1f}]'
+def fm(s): return s.replace('-', '$-$')
+BOXBEST = {('BTC', 't25'): 'best fixed in box tight25 (const(2.0,4.0)) | eta=0.5', ('ETH', 't25'): 'best fixed in box tight25 (const(2.0,4.0)) | eta=0.5', ('SOL', 't25'): 'best fixed in box tight25 (const(2.0,4.0)) | eta=0.5',
+           ('BTC', 't10'): 'best fixed in box tight10 (const(2.0,4.0)) | eta=0.5', ('ETH', 't10'): 'best fixed in box tight10 (const(2.0,4.0)) | eta=0.5', ('SOL', 't10'): 'best fixed in box tight10 (skew(0.1,1.0)) | eta=0.5'}
+print('%%% likeforlike')
+print('\\begin{tabular}{@{}lccc@{}}\n\\toprule\n & \\textbf{BTC} & \\textbf{ETH} & \\textbf{SOL} \\\\\n\\midrule')
+for tag, lab in (('t25', 'TIGHT25'), ('t10', 'TIGHT10')):
+    pol = 'tight25' if tag == 't25' else 'tight10'; bx = 'tight25' if tag == 't25' else 'tight10'
+    print(f'Cal-QL, {lab} & ' + ' & '.join(fm(xr(c, f'{pol} | eta=0.5')) for c in COINS) + ' \\\\')
+    print(f'Avellaneda-Stoikov-like in the {lab} action box & ' + ' & '.join(fm(xr(c, f'AS(g=2,k=1) box {bx} | eta=0.5')) for c in COINS) + ' \\\\')
+    print(f'Best fixed quote in the {lab} action box & ' + ' & '.join(fm(xr(c, BOXBEST[(c, tag)])) for c in COINS) + ' \\\\')
+    if tag == 't25': print('\\addlinespace')
+print('\\bottomrule\n\\end{tabular}')
+print('%%% robust')
+print('\\begin{tabular}{@{}l' + 'rrr' * 3 + '@{}}\n\\toprule\n & \\multicolumn{3}{c}{\\textbf{BTC}} & \\multicolumn{3}{c}{\\textbf{ETH}} & \\multicolumn{3}{c}{\\textbf{SOL}} \\\\\n\\cmidrule(lr){2-4}\\cmidrule(lr){5-7}\\cmidrule(lr){8-10}\n & All & Flat & $\\eta{=}0$ & All & Flat & $\\eta{=}0$ & All & Flat & $\\eta{=}0$ \\\\\n\\midrule')
+for key, lab in (('tight25', 'Cal-QL, TIGHT25'), ('tight25_rebate', 'Cal-QL, TIGHT25, rebate'), ('tight10', 'Cal-QL, TIGHT10'), ('bc_tight25', 'Behaviour cloning, TIGHT25'), ('bc_tight10', 'Behaviour cloning, TIGHT10'), ('AS(g=2,k=1) wide', 'Avellaneda-Stoikov-like, wide map')):
+    cells = []
+    for c in COINS:
+        cells += [f"{X[c][key + ' | eta=0.5']['all'][0]:.1f}", f"{X[c][key + ' | eta=0.5']['flat'][0]:.1f}", f"{X[c][key + ' | eta=0.0']['all'][0]:.1f}"]
+    print(f'{lab} & ' + ' & '.join(fm(x) for x in cells) + ' \\\\')
+print('\\bottomrule\n\\end{tabular}')
+print('%%% paired')
+for c in COINS: print(c, {k: [round(x, 1) for x in v] for k, v in X[c]['_paired'].items()})
+print('%%% bcfolds')
+DAYS = {6: '12-12', 7: '12-15', 8: '12-16', 9: '12-17'}
+print('\\begin{tabular}{@{}llrrrrrr@{}}\n\\toprule\n & & \\multicolumn{2}{c}{\\textbf{BTC}} & \\multicolumn{2}{c}{\\textbf{ETH}} & \\multicolumn{2}{c}{\\textbf{SOL}} \\\\\n\\cmidrule(lr){3-4}\\cmidrule(lr){5-6}\\cmidrule(lr){7-8}\nFold & Day & BC25 & BC10 & BC25 & BC10 & BC25 & BC10 \\\\\n\\midrule')
+for f_, d_ in DAYS.items():
+    a = json.load(open(EV / f'bc_tight25_f{f_}.json')); b = json.load(open(EV / f'bc_tight10_f{f_}.json')); cells = []
+    for c in COINS:
+        ka = next(k for k in a['backtest'] if k.endswith('_' + c)); kb = next(k for k in b['backtest'] if k.endswith('_' + c))
+        cells += [f"{a['backtest'][ka]['fee0.0']['R'][f'bc_tight25_f{f_}'][0]:.1f}", f"{b['backtest'][kb]['fee0.0']['R'][f'bc_tight10_f{f_}'][0]:.1f}"]
+    print(f'{f_} & {d_} & ' + ' & '.join(fm(x) for x in cells) + ' \\\\')
+print('\\bottomrule\n\\end{tabular}')
+print('%%% asref')
+for f_ in DAYS:
+    a = json.load(open(EV / f'bc_tight25_f{f_}.json')); k = list(a['backtest'])
+    print(f_, {kk.split('_')[-1]: round(a['backtest'][kk]['fee0.0']['R']['AS(g=2,k=1)'][0], 1) for kk in k})
+print('%%% pooledreal')
+for sel in ('tight25', 'tight10'):
+    for fee in ('1.5', '0.0', '-0.3'):
+        g = rm[(rm.selection == sel) & (rm.fee == fee)]; w = g.chunks.values; se = ((g.ci_hi - g.ci_lo) / 3.92).values
+        m = (w * g.pnl_usd_per_chunk.values).sum() / w.sum(); sem = np.sqrt(((w * se) ** 2).sum()) / w.sum(); print(sel, fee, round(m, 3), '+-', round(1.96 * sem, 3), 'cells', len(g), 'chunks', int(w.sum()))
