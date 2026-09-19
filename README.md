@@ -24,36 +24,32 @@ must be regenerated locally. See "Reproducing the data pipeline" below for exact
 ```
 src/
   data/            shared data-reading library (read_data.py, reconstruct_timestamps.py)
+  agents/          CQL/Cal-QL config and scalers, state builders, features, encoder and its bridge
   research/        analysis pipelines, one subpackage per topic
-    market_makers/   market-maker identification (Report 00)
+    market_makers/   market-maker identification (Report 00) and inventory-skew / fast-quoter checks
     order_flow/       order-flow regime characterization (Report 01)
-    lob/              limit order book reconstruction (lob_reconstruction_v2.py: corrected 1 s snapshots)
-    benchmark/        Avellaneda-Stoikov benchmark
-    episodes/         RL episode corpus (episode_construction_v2.py: 1 s, causal, raw quantities)
+    lob/              order-book reconstruction v2, trade-outage scan and masking, validation figures
+    episodes/         one-second causal episode corpus (episode_construction_v2.py), rolling folds
+    rolling/          fold-timeline figure
     encoder/          order-book encoder pretraining (Report 03)
-    rl/               legacy RL training pilot, backtest harness and inventory-skew diagnostics
-    logged_offline/   Guo-design offline Cal-QL on real logged market-maker data, with replay evaluation
+    guo_control/      per-(coin, day) market feature cache used by the replay and dataset builders
+    logged_offline/   Guo-design offline Cal-QL on real logged market-maker data: datasets, training,
+                      behaviour-cloning baseline, replay evaluation, scoring and report tables
+    benchmark/        Avellaneda-Stoikov benchmark
     time_travel/      replica of Ragel & Challet's consistent-time-travel Q-learning market maker
-    eda.py
-  agents/          RL agent library: CQL/Cal-QL config, dataset construction, state builders,
-                   handcrafted features, encoder bridge
-  utils/           experiment/config helpers
-notebooks/
-  EDA.ipynb        exploratory data analysis notebook
+    cartea_tests/     descriptive tests from Cartea et al. and Albers et al. (Report 01)
+    binance/          one-week Binance lead-lag pilot (Report 01)
+    rl/               calibration, schematic and diagnostic scripts; legacy pilot code
+notebooks/         EDA.ipynb
 figures/           generated figures, one subfolder per topic
-reports/
-  tex/             LaTeX sources (compile via reports/tex/generate_report.sh)
-  *.pdf            compiled reports
+reports/           tex/ (LaTeX sources, compile with generate_report.sh) and the compiled PDFs
 papers/            reference papers
-configs/
-  base.yaml        single source of truth for all pipeline/agent hyperparameters
-experiments/       training checkpoints (gitignored except the final pretrained encoder --
-                   see configs/base.yaml's `output.experiments_dir`)
-scripts/
-  download_data.sh   raw data download
-data/              raw + derived data (gitignored, see below)
-PLAN.md            current project status and forward plan
-run_full_pipeline.sh   legacy script for the original (pre-audit) pipeline; see PLAN.md for the current one
+configs/           base.yaml, the single source of truth for pipeline and agent hyperparameters
+experiments/       run outputs, caches and evaluations (not tracked by git)
+data/              raw and derived data (not tracked by git)
+scripts/           download_data.sh
+PLAN.md            current status and plan
+run_full_pipeline.sh   legacy script of the original (pre-audit) pipeline; superseded by the stages below
 ```
 
 ## Setup
@@ -97,46 +93,54 @@ python3 src/research/order_flow/order_flow_full.py          # -> of_hourly.parqu
 python3 src/research/order_flow/order_flow_tradingdays.py    # -> of_trading_days.parquet, of_day_volatility_terciles.parquet
 ```
 
-**4. LOB reconstruction**
+**4. Order-book reconstruction, feature cache and outage masking**
 
 ```bash
-python3 src/research/lob/lob_reconstruction_full.py          # -> data/processed/lob_snapshots/ (30s resolution)
-python3 src/research/lob/lob_reconstruction_highfreq.py      # -> data/processed/lob_snapshots_highfreq/ (1s resolution, used by encoder pretraining)
+python3 -m src.research.lob.lob_reconstruction_v2 --dates 2025-12-01,2025-12-02 --workers 3   # -> data/processed/lob_snapshots_highfreq_v2/ (1 s, corrected)
+python3 -m src.research.guo_control.features 2025-12-01 2025-12-02                             # -> experiments/guo_control/cache/ (trades and features per coin-day)
+python3 src/research/lob/trade_gap_scan.py                                                     # -> data/processed/trade_gaps.csv (silent trade-feed outages)
+python3 -m src.research.lob.lob_gap_mask                                                       # masks snapshots inside outages (originals kept in *_prepatch)
 ```
 
-**5. Avellaneda-Stoikov benchmark** (optional, not required for RL training)
+Pass every trading day to the first two commands (the trading days are listed in `episode_construction_v2.py`).
+
+**5. Episode corpus and rolling folds**
 
 ```bash
-python3 src/research/benchmark/as_benchmark_full.py          # -> as_benchmark_results.csv
+python3 -m src.research.episodes.episode_construction_v2 --workers 6      # -> data/processed/episodes_v2/*_1s.parquet
+python3 -m src.research.episodes.episode_construction_v2 --vol-cuts       # -> vol_cuts.json
+python3 -m src.research.episodes.episode_construction_v2 --manifest       # -> rolling_fold_manifest_v2.parquet
 ```
 
-**6. RL episode construction**
+**6. Encoder pretraining**
 
 ```bash
-python3 src/research/episodes/episode_construction_full.py --tick-ms 70   # -> data/processed/episodes/*.parquet
-python3 src/research/episodes/rolling_split.py                             # -> rolling_fold_manifest.parquet
+LD_LIBRARY_PATH="$CONDA_PREFIX/lib:$LD_LIBRARY_PATH" python3 -m src.research.encoder.pretrain
 ```
 
-This is the heaviest job in the pipeline (see the script's own module docstring for profiling
-guidance before running it at full scale).
-
-**7. Encoder pretraining** (Report 03, primary agent's state representation)
+**7. Offline RL on the logged data** (Report 03, Section 6)
 
 ```bash
-LD_LIBRARY_PATH="$CONDA_PREFIX/lib:$LD_LIBRARY_PATH" python3 src/research/encoder/pretrain.py
+# tight-quoter selection and datasets for one fold (selection uses only that fold's training days)
+python3 -m src.research.logged_offline.build_fold 6
+# training (always in a named tmux session for long runs), behaviour-cloning baseline, evaluation
+python3 -m src.research.logged_offline.train --data <train.npz> --scales <scales name> --out experiments/logged_offline/runs/<name>
+python3 -m src.research.logged_offline.bc --data <train.npz> --scales <scales name> --out experiments/logged_offline/runs/bc_<name>
+python3 -m src.research.logged_offline.evaluate --runs <name> bc_<name> --out experiments/logged_offline/eval/<name>.json
+python3 -m src.research.logged_offline.score_validation experiments/logged_offline/eval/<name>.json
 ```
 
-**8. RL agent training**
+**8. Analyses for Reports 00 to 02** (optional)
 
 ```bash
-bash run_full_pipeline.sh
-```
-
-or, for a quick pilot on a smaller file budget:
-
-```bash
-LD_LIBRARY_PATH="$CONDA_PREFIX/lib:$LD_LIBRARY_PATH" python3 src/research/rl/train_pilot.py \
-    --agent secondary --fold 5 --n-steps 3000 --max-files 5
+python3 src/research/benchmark/as_benchmark_full.py                       # Avellaneda-Stoikov benchmark (--trailing-sigma for the sensitivity)
+python3 -m src.research.market_makers.inventory_skew_check_v2             # skew check on the corrected corpus
+python3 -m src.research.market_makers.skew_definition_reconciliation      # within-episode vs pooled skew
+python3 -m src.research.market_makers.fast_maker_check                    # fast passive quoters outside the candidate set
+python3 -m src.research.logged_offline.decision_validation                # replay-rule calibration, inventory cap, scales, runs
+python3 -m src.research.logged_offline.validation_analysis {decompose|real|figures}
+python3 -m src.research.time_travel.train_eval --coin BTC --latency 1.0 --out experiments/time_travel/btc_l1.0
+python3 src/research/binance/fetch.py && python3 src/research/binance/grids.py && python3 src/research/binance/leadlag.py   # Binance pilot
 ```
 
 ## Compiling the reports
@@ -146,7 +150,11 @@ cd reports/tex && ./generate_report.sh
 ```
 
 Uses `tectonic` (installed in the `hyperliquid-rl` conda environment), which fetches missing
-LaTeX packages on demand — no system TeX install required.
+LaTeX packages on demand — no system TeX install required. Figure paths are relative, so the reports
+compile from a clone; the figures themselves are tracked in `figures/`.
+
+`data/` and `experiments/` are not tracked by git, so the numbers in the reports are reproducible from the
+code and the raw data, not from a clone alone.
 
 ## Papers
 
