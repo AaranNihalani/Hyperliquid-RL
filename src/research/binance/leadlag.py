@@ -25,11 +25,11 @@ for coin in COINS:
         for day in DAYS:
             b, h = daily_series(coin, day, dt)
             if kind == "mid1s":
-                m = load_mid(coin, day)["mid"].reindex(b.index).ffill(); hp = m.values
+                hp = load_mid(coin, day)["mid"].values
             else: hp = h["last"].values
             bp = b["last"].values
             ok = ~(np.isnan(hp) | np.isnan(bp)); i0 = np.argmax(ok)
-            rh, rb = rets(hp[i0:]), rets(bp[i0:])
+            rh, rb = rets(hp[i0:]), rets(bp[i0:]); bad = np.isnan(rh); rh[bad] = 0; rb[bad] = 0
             c = ccf(rh, rb, L*(10 if dt == 100 else 1))
             CCF.setdefault((coin, kind), []).append(c)
             ks = np.arange(-L*(10 if dt == 100 else 1), L*(10 if dt == 100 else 1)+1)
@@ -44,8 +44,8 @@ for coin in COINS:
                                       fresh_both=(b.fresh & h.fresh).mean()))
     # diagnostic: HL 1s mid vs HL 1s trade last alignment
     for day in DAYS:
-        b, h = load(coin, day, 1000); m = load_mid(coin, day)["mid"].reindex(h.index).ffill()
-        c = ccf(rets(m.values[10:]), rets(h["last"].values[10:]), 3)   # k>0: HL trade leads HL mid
+        b, h = load(coin, day, 1000); m = load_mid(coin, day)["mid"]
+        rr = rets(m.values[10:]); rt = rets(h["last"].values[10:]); bad = np.isnan(rr); rr[bad] = 0; rt[bad] = 0; c = ccf(rr, rt, 3)   # k>0: HL trade leads HL mid
         res_off.append(dict(coin=coin, day=day, kind="HLmid_vs_HLtrade", peak_lag_s=int(np.arange(-3, 4)[np.argmax(c)]), c0=c[3]))
     # 10ms ccf
     cs = np.array([np.load(f"data/binance/ccf10/{coin}_{day}.npy") for day in DAYS])
@@ -81,9 +81,10 @@ for coin in COINS:
         rh_l, rb_l = [], []
         for day in DAYS:
             b, h = load(coin, day, dt)
-            hp = load_mid(coin, day)["mid"].reindex(b.index).ffill().values if kind == "mid1s" else h["last"].values
+            hp = load_mid(coin, day)["mid"].values if kind == "mid1s" else h["last"].values
             bp = b["last"].values; ok = ~(np.isnan(hp)|np.isnan(bp)); i0 = np.argmax(ok)
-            rh_l.append(rets(hp[i0:])); rb_l.append(rets(bp[i0:]))
+            rh_, rb_ = rets(hp[i0:]), rets(bp[i0:]); bad = np.isnan(rh_); rh_[bad] = 0; rb_[bad] = 0   # masked LOB windows: both set to 0
+            rh_l.append(rh_); rb_l.append(rb_)
         # pooled; day seams ignored except lag windows crossing seams (<=K bins per day, negligible) 
         rh, rb = np.concatenate(rh_l), np.concatenate(rb_l)
         for direction, y, x in [("BN->HL", rh, rb), ("HL->BN", rb, rh)]:

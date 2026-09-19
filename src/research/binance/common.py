@@ -7,8 +7,17 @@ def lg(v): return np.log(v)
 def load(coin, day, dt):
     b = pd.read_parquet(GR/f"bn_{coin}_{day}_{dt}.parquet"); h = pd.read_parquet(GR/f"hl_{coin}_{day}_{dt}.parquet")
     return b, h
+def bad_mask(coin, day, thr_bps=20, dilate=30):
+    """LOB-v2 data-quality mask: seconds where HL book mid differs from the HL last-trade price by >thr bps, dilated +-dilate s."""
+    m = pd.read_parquet(GR/f"hlmid_{coin}_{day}_1000.parquet"); h = pd.read_parquet(GR/f"hl_{coin}_{day}_1000.parquet")
+    d = ((m["mid"].reindex(h.index).ffill() - h["last"]) / h["last"] * 1e4).abs() > thr_bps
+    return d.rolling(2*dilate+1, center=True, min_periods=1).max().astype(bool)
 def load_mid(coin, day):
+    """HL 1s book mid frame on the UTC-day grid (index 00:00..24:00); masked (NaN) in bad windows."""
     m = pd.read_parquet(GR/f"hlmid_{coin}_{day}_1000.parquet")
+    h = pd.read_parquet(GR/f"hl_{coin}_{day}_1000.parquet")
+    m = m.reindex(h.index)
+    bm = bad_mask(coin, day); m.loc[bm.values] = np.nan
     return m
 def ols_hac(y, X, L, add_const=True):
     """OLS with Newey-West (Bartlett, L lags) covariance. Returns beta, cov, resid, R2."""

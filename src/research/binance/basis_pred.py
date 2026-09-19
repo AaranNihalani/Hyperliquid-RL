@@ -6,7 +6,7 @@ from common import *
 OFF = {"BTC": 7, "ETH": 8, "SOL": 7}   # offset-aligned basis uses BN price 0.7-0.8 s earlier (100ms bins)
 def daydata(coin, day):
     b1, h1 = load(coin, day, 1000); b0, h0 = load(coin, day, 100)
-    m = load_mid(coin, day).reindex(b1.index).ffill()
+    m = load_mid(coin, day)
     df = pd.DataFrame({"bn": b1["last"], "bnv": b1["vwap"], "hlt": h1["last"], "mid": m["mid"], "spr": m["spr"], "imb": m["imb"], "imb5": m["imb5"]})
     b100 = b0["last"].values
     bl = b100[::10]                                         # BN last at t
@@ -14,7 +14,7 @@ def daydata(coin, day):
     df["bn_al"] = shifted
     # sub-second BN log prices at t-0.1,-0.3,-0.5,-1.0 (100ms grid)
     for s in (1, 3, 5, 10): df[f"bn_m{s}"] = pd.Series(b100).shift(s).values[::10]
-    return df.dropna(subset=["bn", "mid"]).copy()
+    return df.copy()
 D = {(c, d): daydata(c, d) for c in COINS for d in DAYS}
 
 # ---------------- Task 4: basis ----------------
