@@ -63,6 +63,10 @@ def _robust_bounds(values: np.ndarray) -> tuple:
     degenerate = degenerate | low_coverage
     lo[degenerate] = obs_min[degenerate]
     hi[degenerate] = obs_max[degenerate]
+    binary = np.all((values == 0) | (values == 1), axis=0)
+    lo[binary] = 0.0
+    hi[binary] = 1.0  # one-hot/indicator columns: fixed [0,1], never a data-fitted range (a level
+                      # absent from the training split otherwise gets a ~1e-6-wide range and scales to ~1e6)
     flat = hi <= lo
     hi = hi.copy()
     hi[flat] = lo[flat] + UNDERFLOW_FLOOR
