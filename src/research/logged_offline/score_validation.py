@@ -48,8 +48,8 @@ def main():
                 cells = []
                 for c in COINS:
                     b = get(j, c, fee); p = b['paired_R'][n]
-                    best = max(p, key=lambda k: p[k][0]); cells.append(f"vs best fixed: {p[best][0]:+.2f} [{p[best][1]:+.2f}, {p[best][2]:+.2f}]")
-                print(f'| paired gain of {n} | ' + ' | '.join(cells) + ' |')
+                    best = min(p, key=lambda k: p[k][0]); cells.append(f"vs strongest baseline ({best.split('=')[0][:12]}): {p[best][0]:+.2f} [{p[best][1]:+.2f}, {p[best][2]:+.2f}]")
+                print(f'| paired difference, {n} minus its strongest fixed baseline | ' + ' | '.join(cells) + ' |')
 
 
 if __name__ == '__main__':
