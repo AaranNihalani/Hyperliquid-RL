@@ -48,7 +48,7 @@ def main():
     p.add_argument('--max-files', type=int, default=40)
     p.add_argument('--candidate-filter', choices=['none', 'top_profit_long_lifetime'], default='none')
     p.add_argument('--encoder-checkpoint', default=str(
-        REPO / 'experiments' / '20260917_085545_lob_encoder_pretrain_paper_zscore_maxnorm'
+        REPO / 'experiments' / '20260919_103324_lob_encoder_pretrain_paper_zscore_p999norm'
         / 'encoder_best.pt'))
     args = p.parse_args()
 

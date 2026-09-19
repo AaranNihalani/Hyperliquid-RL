@@ -63,7 +63,7 @@ COIN_PARAMS = {
 EVAL_DAYS = ['2025-12-18', '2025-12-19', '2025-12-22', '2025-12-23', '2025-12-26', '2025-12-29']
 # Report 03 Sec. 2.1: superseded by the exact Attn-LOB replica trained with the paper's own
 # normalization scheme (67.20% val balanced accuracy) -- the encoder decided on going forward.
-CHECKPOINT = REPO / 'experiments/20260917_085545_lob_encoder_pretrain_paper_zscore_maxnorm/encoder_best.pt'
+CHECKPOINT = REPO / 'experiments/20260919_103324_lob_encoder_pretrain_paper_zscore_p999norm/encoder_best.pt'
 KAPPA_SWEEP = [0.0, 0.5, 1.0, 2.0]  # signal-strength scaling: 0.0 reproduces the finite AS model
                                     # exactly (sanity check), the rest test whether the signal helps
 

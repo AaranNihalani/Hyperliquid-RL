@@ -93,7 +93,7 @@ PRICE_IDX = list(range(0, 4 * N_LEVELS, 2))  # even positions
 # underperformance gap and exceeds the original design (67.20% vs. 66.43%/60.34% val balanced
 # accuracy) -- it is the encoder decided on for the primary agent, not an experimental variant.
 # Set ENCODER_NORM_SCHEME=fractional_log1p to reproduce the original (pre-fix) comparison point.
-NORM_SCHEME = os.environ.get('ENCODER_NORM_SCHEME', 'paper_zscore_maxnorm')
+NORM_SCHEME = os.environ.get('ENCODER_NORM_SCHEME', 'paper_zscore_p999norm')
 assert NORM_SCHEME in ('fractional_log1p', 'paper_zscore_maxnorm', 'paper_zscore_p999norm'), NORM_SCHEME
 # 'paper_zscore_p999norm': Guo's z-score price / max-norm volume, but the volume 'max' is the 99.9th
 # percentile of level sizes rather than the absolute maximum. On the corrected book (always a one-tick

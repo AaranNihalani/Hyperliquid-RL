@@ -122,7 +122,7 @@ def broadcast_to_rl_ticks(second_embeddings: pd.Series, rl_tick_times: pd.Dateti
 if __name__ == '__main__':
     import time
     t0 = time.time()
-    ckpt = REPO / 'experiments/20260917_085545_lob_encoder_pretrain_paper_zscore_maxnorm/encoder_best.pt'
+    ckpt = REPO / 'experiments/20260919_103324_lob_encoder_pretrain_paper_zscore_p999norm/encoder_best.pt'
     encoder = load_encoder(ckpt)
     print(f"encoder loaded, {time.time()-t0:.1f}s")
 

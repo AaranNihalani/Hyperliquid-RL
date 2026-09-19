@@ -94,7 +94,7 @@ def main():
         # Report 03 Sec. 2.1: the exact Attn-LOB replica trained with the paper's own
         # z-score/max-norm input scheme (67.20% val balanced accuracy) is the encoder decided on
         # for the primary agent, superseding the original design's earlier checkpoint.
-        ckpt = (REPO / 'experiments' / '20260917_085545_lob_encoder_pretrain_paper_zscore_maxnorm'
+        ckpt = (REPO / 'experiments' / '20260919_103324_lob_encoder_pretrain_paper_zscore_p999norm'
                 / 'encoder_best.pt')
         encoder = load_encoder(ckpt, device=args.device)
         get_size_scaler = gss
