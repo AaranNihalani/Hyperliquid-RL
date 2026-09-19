@@ -26,6 +26,8 @@ from src.research.sim_offline.sim import MAX_BPS, build_obs, SimCfg
 EP = REPO / 'data/processed/episodes_v2'
 LABELS = REPO / 'data/processed/market_maker_candidate_labels.csv'
 FLAT_LOTS, MIN_LEN = 0.5, 30
+OMEGA = SimCfg.omega   # rows with |inventory| > omega lots (at row i or i+1) are not decisions (split chunks); counted in stat['n_inv_excluded']
+CLIP_SIGMA = 20.0
 ETA, ZETA = SimCfg.eta, SimCfg.zeta
 NAMES = ['obs', 'act', 'rew', 'terminals', 'timeouts', 'dp', 'tp', 'ip', 'fill', 'inv_lots', 'real', 'delta_raw', 'a2_raw', 'coin_id', 'hour']
 
@@ -42,7 +44,7 @@ def process(args):
     keys = addr_set(variant); addrs = {a for a, c in keys if c == coin}
     md = MarketDay(coin, date); lot = LOT[coin]; mb, ms = MAX_BPS[coin]
     t0 = pd.Timestamp(date) + pd.Timedelta(hours=6)
-    parts = []; stat = dict(n_ticks=0, n_two=0, n_chunks=0, n_drop_short=0)
+    parts = []; stat = dict(n_inv_excluded=0, n_ticks=0, n_two=0, n_chunks=0, n_drop_short=0)
     for h in range(24):
         p = EP / f'{date}_{coin}_h{h:02d}_1s.parquet'
         d = pd.read_parquet(p)
@@ -58,6 +60,8 @@ def process(args):
             stat['n_two'] += int(two.sum())
             kk = np.clip(k, 0, md.T - 2)
             dec = two & (k >= MIN_LOOKBACK) & (k + 1 < md.T) & md.valid[kk] & md.valid[kk + 1] & np.isfinite(mid) & (mid > 0)
+            invok = np.abs(inv) <= OMEGA; invok = invok & np.append(invok[1:], False)
+            stat['n_inv_excluded'] += int((dec & ~invok).sum()); dec &= invok
             dec[-1] = False                                       # need row i+1 for the outcome
             # runs
             idx = np.flatnonzero(dec)
@@ -108,6 +112,15 @@ def main():
         for key, out, stat in ex.map(process, tasks):
             print(key, {k: v for k, v in stat.items()}, 0 if out is None else len(out['rew']), flush=True); res[key] = (out, stat)
     D = {k: np.concatenate([o[k] for o, _ in res.values() if o is not None]) for k in NAMES}
+    # per-coin reward clipping at +-CLIP_SIGMA winsorised sigma (sigma = std of reward clipped to its p0.1..p99.9, per coin)
+    rl = D['real'] > 0; D['rew_raw'] = D['rew'].copy(); clipinfo = {}
+    for ci, c in enumerate(COINS):
+        m = rl & (D['coin_id'] == ci)
+        if not m.any(): continue
+        lo, hi = np.percentile(D['rew'][m], [0.1, 99.9]); sig = float(np.clip(D['rew'][m], lo, hi).std())
+        big = m & (np.abs(D['rew']) > CLIP_SIGMA * sig)
+        D['rew'][m] = np.clip(D['rew'][m], -CLIP_SIGMA * sig, CLIP_SIGMA * sig)
+        clipinfo[c] = dict(wins_sigma=sig, n_clipped=int(big.sum()), frac_clipped=float(big.sum() / m.sum()))
     np.savez(a.out, **D)
     # stats
     r = D['real'] > 0; rew, dp, tp, ip = (D[k][r] for k in ('rew', 'dp', 'tp', 'ip'))
@@ -120,6 +133,7 @@ def main():
                  per_coin={})
     inv = D['inv_lots'][r]; nf = np.abs(inv) >= FLAT_LOTS
     dl = D['delta_raw'][r]; a2 = D['a2_raw'][r]
+    stats['reward_clip_20sigma'] = clipinfo; stats['n_inv_excluded_total'] = int(sum(st['n_inv_excluded'] for _, st in res.values())); stats['n_ticks_candidates'] = int(sum(st['n_ticks'] for _, st in res.values()))
     stats.update(flat_frac=float(1 - nf.mean()), A1_nonflat_delta_lt0=float((dl[nf] < 0).mean()), A1_nonflat_clip_hi=float((dl[nf] > 1).mean()),
                  A1_nonflat_mean=float(np.clip(dl[nf], 0, 1).mean()), A2_clip_hi=float((a2 > 1).mean()), A2_mean=float(np.clip(a2, 0, 1).mean()),
                  abs_inv_lots_pct={q: float(np.percentile(np.abs(inv), q)) for q in (50, 90, 99, 99.9)})
@@ -127,7 +141,11 @@ def main():
         m = r & (D['coin_id'] == ci)
         if m.any():
             stats['per_coin'][c] = dict(n=int(m.sum()), fill=float(D['fill'][m].mean()), rew_mean=float(D['rew'][m].mean()), rew_std=float(D['rew'][m].std()),
-                                        inv_abs_med=float(np.median(np.abs(D['inv_lots'][m]))))
+                                        inv_abs_med=float(np.median(np.abs(D['inv_lots'][m]))),
+                                        nonflat_frac=float((np.abs(D['inv_lots'][m]) >= FLAT_LOTS).mean()),
+                                        A2_sat_hi=float((D['a2_raw'][m] > 1).mean()), A2_mean=float(np.clip(D['a2_raw'][m], 0, 1).mean()),
+                                        A1_nonflat_lt0=float((D['delta_raw'][m & (np.abs(D['inv_lots']) >= FLAT_LOTS)] < 0).mean()),
+                                        A1_nonflat_gt1=float((D['delta_raw'][m & (np.abs(D['inv_lots']) >= FLAT_LOTS)] > 1).mean()))
     json.dump(stats, open(a.out.replace('.npz', '_stats.json'), 'w'), indent=1)
     print(json.dumps(stats, indent=1))
 
