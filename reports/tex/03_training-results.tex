@@ -146,6 +146,13 @@ Everything above in this section used one-second snapshots that were later found
 
 Three input normalizations were compared on the corrected book. (i) Attn-LOB's own scheme (z-score on prices, absolute-maximum normalization on volumes) leaves the network at chance: validation loss stays at $\ln 3$ and balanced accuracy at 0.333 for every epoch observed. On the corrected book the spread is always one tick, so the price channels carry almost no information, while the volume maximum (463.95 for BTC, 6{,}078 for ETH, 55{,}011 for SOL) is set by a single outlier level and compresses typical sizes to about 0.005 of the input range. (ii) Using the 99.9th percentile of level sizes as the normalizing maximum recovers a best validation balanced accuracy of \textbf{60.52\%} (epoch 9, early-stopped at epoch 14; per-class recall down 63.0\%, flat 57.7\%, up 60.8\%). (iii) Log-scaled, z-scored sizes reach 60.06\% (epoch 4, stopped at epoch 9). Variant (ii) is the closest to the paper and is adopted; the change from the absolute to a robust maximum is a deliberate deviation. As a data check, top-of-book volume imbalance on BTC 2025-12-03 correlates 0.35 with the five-second forward return on the corrected snapshots, against 0.15 on the corrupt ones, so the corrected book is not less informative, while the lag-one autocorrelation of one-second mid returns changes from $-0.45$ (the signature of stale-order bid-ask bounce) to $+0.23$.
 
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{01_encoder_pretrain_curves_paper_zscore_p999norm.png}
+\caption{Encoder pretraining on the corrected order book with Guo's normalization and a 99.9th-percentile volume maximum (14 epochs, early-stopped). Validation balanced accuracy plateaus at about 60\% from epoch 4 to 9; the chance level is 33.3\%.}
+\label{fig:encoder-v2}
+\end{figure}
+
 The earlier 66 to 67\% is therefore not evidence of a stronger signal. It is most plausibly the price structure of the corrupt book (spreads of tens of ticks and wide gaps between levels), which does not exist in the real, tight book, and the 60.5\% obtained here is the honest level of short-horizon predictability that the encoder extracts from the corrected order book. This inference is consistent with the checks above but was not isolated by a controlled ablation.
 
 \section{Secondary Agent Training: Runaway Inventory and Its Diagnosis}
