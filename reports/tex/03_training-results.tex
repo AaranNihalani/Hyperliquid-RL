@@ -249,6 +249,13 @@ SOL & 0.25\,s & $0.00$ & $-0.01$ & $-0.01$ & $-0.01$ \\
 \label{tab:timetravel}
 \end{table}
 
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{04_time_travel_curves.png}
+\caption{Time-travel replica: cumulative mean gain per agent update over the test path (checkpoints every 500 updates), averaged over agents, for the four train/test time-handling combinations, with training and testing on different days. Rows are the two latencies and columns the coins. Every curve stays below zero throughout and approaches it from below as the average settles; no combination is profitable, and the differences between combinations are small next to the distance from zero.}
+\label{fig:tt-curves}
+\end{figure}
+
 \section{Corrected Offline Training and Evaluation Protocol}
 \label{sec:protocol}
 
