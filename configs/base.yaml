@@ -79,7 +79,7 @@ agent:
   n_critics: 2             # twin critics, as in the original SAC paper CQL is built on
   activation: swish        # non-zero gradient everywhere (including negative inputs), unlike
                            # ReLU -- avoids dying units that get permanently stuck outputting zero
-  critic_dropout_rate: 0.2
+  critic_dropout_rate: 0   # was 0.2: d3rlpy leaves the TARGET critics in train mode, so dropout noise entered the TD target and CQL terms (audit)
   actor_dropout_rate: 0    # kept separate from the critic's: the actor's gradient is weaker and
                            # more indirect (it maximizes the critic's own value estimate rather
                            # than regressing a direct target), so it is more vulnerable to

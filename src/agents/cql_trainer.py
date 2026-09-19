@@ -17,7 +17,8 @@ from d3rlpy.dataset import MDPDataset
 from d3rlpy.models.encoders import VectorEncoderFactory
 from d3rlpy.models.q_functions import QRQFunctionFactory
 from d3rlpy.optimizers import AdamFactory
-from d3rlpy.preprocessing import MinMaxActionScaler, MinMaxObservationScaler, MinMaxRewardScaler
+from d3rlpy.preprocessing import (MinMaxActionScaler, MinMaxObservationScaler, MinMaxRewardScaler,
+                                  MultiplyRewardScaler, StandardObservationScaler)
 
 REPO = Path(__file__).resolve().parent.parent.parent
 CONFIG = yaml.safe_load(open(REPO / 'configs' / 'base.yaml'))
@@ -73,8 +74,45 @@ def _robust_bounds(values: np.ndarray) -> tuple:
     return lo.astype(np.float32), hi.astype(np.float32)
 
 
+WINSOR_Q = (0.1, 99.9)   # percentiles used to fit standardisation statistics
+ACTION_Q = (0.5, 99.5)   # percentile box for the (fixed) action range
+
+
+def _winsorized_standardisation(values: np.ndarray) -> tuple:
+    """Per-column mean/std of values winsorised at WINSOR_Q percentiles. Indicator columns
+    (only 0/1) keep mean 0 / std 1 so they pass through unchanged. Unlike the min/max fallback in
+    _robust_bounds, heavy tails cannot compress the bulk of a column into a sliver of the scaled
+    range (audit: reservation_offset bulk sat at 0 +/- 0.004 of a [-1,1] box)."""
+    lo, hi = np.percentile(values, WINSOR_Q, axis=0)
+    w = np.clip(values, lo, hi)
+    mean, std = w.mean(axis=0), w.std(axis=0)
+    binary = np.all((values == 0) | (values == 1), axis=0)
+    mean[binary], std[binary] = 0.0, 1.0
+    std = np.where(std < 1e-12, 1.0, std)
+    return mean.astype(np.float32), std.astype(np.float32)
+
+
+def fit_standard_scalers(all_obs: np.ndarray, all_act: np.ndarray, all_rew: np.ndarray):
+    """Observation: winsorised standardisation (eps=0 so tiny-scale columns such as returns are
+    not swamped by d3rlpy's default eps=1e-3). Action: min/max over the [0.5, 99.5] percentile box
+    (data fills the box; the extreme tails scale slightly outside [-1,1]). Reward: SCALE ONLY,
+    multiplier = 1/winsorised std, no shift (a min/max shift adds a constant per-step reward, which
+    inflated Q by a state-independent ~r0/(1-gamma) and drowned the action signal)."""
+    mean, std = _winsorized_standardisation(all_obs)
+    a_lo, a_hi = np.percentile(all_act, ACTION_Q, axis=0)
+    flat = (a_hi - a_lo) < 1e-9
+    a_hi = np.where(flat, a_lo + 1.0, a_hi)
+    r = np.asarray(all_rew, dtype=np.float64).ravel()
+    rlo, rhi = np.percentile(r, WINSOR_Q)
+    rstd = float(np.clip(r, rlo, rhi).std())
+    rstd = rstd if rstd > 1e-12 else 1.0
+    return (StandardObservationScaler(mean=mean, std=std, eps=0.0),
+            MinMaxActionScaler(minimum=a_lo.astype(np.float32), maximum=a_hi.astype(np.float32)),
+            MultiplyRewardScaler(multiplier=1.0 / rstd))
+
+
 def build_cql_config(dataset: MDPDataset = None, critic_learning_rate: float = None,
-                      conservative_weight: float = None) -> CalQLConfig:
+                      conservative_weight: float = None, scaling: str = 'standard') -> CalQLConfig:
     """If `dataset` is given, observation/action/reward MinMax scalers are fit here with the
     zero-range guard above, rather than left to d3rlpy's own auto-fit inside
     build_with_dataset()/fit(). Pass the same dataset the model will actually train on.
@@ -93,13 +131,19 @@ def build_cql_config(dataset: MDPDataset = None, critic_learning_rate: float = N
         all_obs = np.concatenate([ep.observations for ep in dataset.episodes], axis=0)
         all_act = np.concatenate([ep.actions for ep in dataset.episodes], axis=0)
         all_rew = np.concatenate([ep.rewards for ep in dataset.episodes], axis=0)
-        obs_min, obs_max = _robust_bounds(all_obs)
-        act_min, act_max = _robust_bounds(all_act)
-        rew_min, rew_max = _robust_bounds(all_rew.reshape(-1, 1))
-        rew_min, rew_max = float(rew_min[0]), float(rew_max[0])
-        observation_scaler = MinMaxObservationScaler(minimum=obs_min, maximum=obs_max)
-        action_scaler = MinMaxActionScaler(minimum=act_min, maximum=act_max)
-        reward_scaler = MinMaxRewardScaler(minimum=rew_min, maximum=rew_max)
+        if scaling == 'standard':
+            observation_scaler, action_scaler, reward_scaler = fit_standard_scalers(
+                all_obs, all_act, all_rew)
+        elif scaling == 'legacy':
+            obs_min, obs_max = _robust_bounds(all_obs)
+            act_min, act_max = _robust_bounds(all_act)
+            rew_min, rew_max = _robust_bounds(all_rew.reshape(-1, 1))
+            rew_min, rew_max = float(rew_min[0]), float(rew_max[0])
+            observation_scaler = MinMaxObservationScaler(minimum=obs_min, maximum=obs_max)
+            action_scaler = MinMaxActionScaler(minimum=act_min, maximum=act_max)
+            reward_scaler = MinMaxRewardScaler(minimum=rew_min, maximum=rew_max)
+        else:
+            raise ValueError(f"scaling must be 'standard' or 'legacy', got {scaling!r}")
     else:
         observation_scaler, action_scaler, reward_scaler = (
             MinMaxObservationScaler(), MinMaxActionScaler(), MinMaxRewardScaler())
@@ -149,15 +193,19 @@ def build_cql_config(dataset: MDPDataset = None, critic_learning_rate: float = N
     )
 
 
-def assert_scaled_inputs_sane(policy, obs, min_width: float = 1e-3):
-    """Fail loudly if any observation column has a degenerate fitted scaler range (width below
-    min_width) and takes a value outside it. That is what silently produced ~1e6 inputs and
-    saturated/diverged outputs when a level was absent from the training split (Report 03
-    Section 3.14). Genuinely heavy-tailed columns (e.g. inventory) are not flagged."""
+def assert_scaled_inputs_sane(policy, obs, min_width: float = 1e-3, max_abs_z: float = 1e3):
+    """Fail loudly if evaluation inputs scale to magnitudes no training input could have had.
+    Min/max scaler: a degenerate fitted range (width < min_width) with a value outside it (this is
+    what produced ~1e6 inputs when a level was absent from the training split, Report 03 Section
+    3.14). Standard scaler: any |z| above max_abs_z. Genuinely heavy-tailed columns are not flagged."""
     sc = policy.observation_scaler
-    lo, hi = np.asarray(sc.minimum).ravel(), np.asarray(sc.maximum).ravel()
-    degenerate = (hi - lo) < min_width
-    bad = degenerate & ((obs < lo).any(0) | (obs > hi).any(0))
+    if hasattr(sc, 'minimum'):
+        lo, hi = np.asarray(sc.minimum).ravel(), np.asarray(sc.maximum).ravel()
+        degenerate = (hi - lo) < min_width
+        bad = degenerate & ((obs < lo).any(0) | (obs > hi).any(0))
+    else:
+        z = np.abs((obs - np.asarray(sc.mean).ravel()) / np.maximum(np.asarray(sc.std).ravel(), 1e-12))
+        bad = (z > max_abs_z).any(0)
     if bad.any():
-        raise ValueError(f"observation columns {np.where(bad)[0].tolist()} have a degenerate scaler "
-                         f"range (<{min_width}) and take values outside it; refusing to evaluate")
+        raise ValueError(f"observation columns {np.where(bad)[0].tolist()} scale to out-of-training "
+                         f"magnitudes; refusing to evaluate")
