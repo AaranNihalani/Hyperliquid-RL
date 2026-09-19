@@ -27,8 +27,22 @@ def paired(x, y, n=4000, seed=0):
     return float(d.mean()), float(np.percentile(m, 2.5)), float(np.percentile(m, 97.5))
 
 
+def skew_D_within(inv, offset, chunk_id):
+    """Report 03 Section 4.1 definition: inventory ranks WITHIN each chunk (average ranks), mean offset in rank deciles 0-1 minus 8-9,
+    pooled over chunks; chunks shorter than 10 rows or with constant inventory skipped."""
+    lo = hi = nlo = nhi = 0.0
+    order = np.argsort(chunk_id, kind='stable'); c = chunk_id[order]; cuts = np.flatnonzero(np.diff(c)) + 1
+    for idx in np.split(order, cuts):
+        x, o = inv[idx], offset[idx]
+        if len(x) < 10 or np.ptp(x) == 0: continue
+        b = np.clip(((rankdata(x) - 1) / (len(x) - 1) * 10).astype(int), 0, 9)
+        lo += o[b <= 1].sum(); nlo += (b <= 1).sum(); hi += o[b >= 8].sum(); nhi += (b >= 8).sum()
+    return float(lo / nlo - hi / nhi) if nlo and nhi else None
+
+
 def skew_D(inv, offset, chunk_id):
-    """Mean offset in the lowest minus highest inventory decile (average-rank deciles, flat chunks skipped)."""
+    """POOLED definition (ranks across all rows, addresses and coins; confounded by between-address differences, kept for comparison).
+    Mean offset in the lowest minus highest inventory decile (average-rank deciles, flat chunks skipped)."""
     mx = np.zeros(chunk_id.max() + 1); np.maximum.at(mx, chunk_id, np.abs(inv))
     keep = mx[chunk_id] >= 0.5
     if keep.sum() < 100: return None
@@ -52,7 +66,8 @@ def diagnostics(algo, D, scales, emb, seed=0, n_max=400000):
         r = dict(n=int(m.sum()), corr_A2=cc(A[m, 1], Ar[m, 1]), corr_A1_nonflat=cc(A[m & nf, 0], Ar[m & nf, 0]),
                  mean_pred_A2=float(A[m, 1].mean()), mean_real_A2=float(Ar[m, 1].mean()),
                  mean_pred_A1_nonflat=float(A[m & nf, 0].mean()), mean_real_A1_nonflat=float(Ar[m & nf, 0].mean()),
-                 D_pred_bps=skew_D(inv[m], pred_off[m], D['chunk_id'][real][m]), D_real_bps=skew_D(inv[m], real_off[m], D['chunk_id'][real][m]))
+                 D_pred_bps=skew_D(inv[m], pred_off[m], D['chunk_id'][real][m]), D_real_bps=skew_D(inv[m], real_off[m], D['chunk_id'][real][m]),
+                 D_pred_within_bps=skew_D_within(inv[m], pred_off[m], D['chunk_id'][real][m]), D_real_within_bps=skew_D_within(inv[m], real_off[m], D['chunk_id'][real][m]))
         out[name] = r
     edges = [-np.inf, -5, -2, -0.5, 0.5, 2, 5, np.inf]; b = np.digitize(inv, edges) - 1
     out['binned_by_real_inv'] = {f'({edges[i]},{edges[i+1]}]': dict(n=int((b == i).sum()), pred_A1=float(A[b == i, 0].mean()), real_A1=float(Ar[b == i, 0].mean()),
