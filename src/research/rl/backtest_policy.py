@@ -27,6 +27,7 @@ sys.path.insert(0, str(REPO))
 import numpy as np
 from src.agents.cql_trainer import assert_scaled_inputs_sane
 import pandas as pd
+import yaml
 
 from src.data.read_data import read_trades
 from src.agents.features import one_hot_calendar_features
@@ -35,6 +36,7 @@ TRADES = REPO / 'data' / 'trades'
 EPISODES = REPO / 'data' / 'processed' / 'episodes'
 
 LOT_SIZE = {'BTC': 0.01, 'ETH': 0.1, 'SOL': 2.0}
+FEE_BPS = yaml.safe_load(open(REPO / 'configs' / 'base.yaml'))['env']['transaction_cost_bps']  # maker fee, as in training's txn_cost
 
 
 def _load_market_features(date: str, coin: str) -> pd.DataFrame:
@@ -73,8 +75,8 @@ def _precompute_observation_components(trades: pd.DataFrame, market: pd.DataFram
     calendar, recent_vol, vol_regime) don't depend on the agent's own simulated position, only on
     real market data, so there's no need to recompute them one trade at a time.
 
-    Returns (ob_components (n, D_ob) float32, tail_rest (n, 33) float32 = [time_in_episode_s] +
-    one-hot(31) + [recent_vol, vol_regime]) -- everything state_builder.py's concatenation order
+    Returns (ob_components (n, D_ob) float32, tail_rest (n, 26) float32 = [time_in_episode_s] +
+    one-hot(24) + [recent_vol, vol_regime]) -- everything state_builder.py's concatenation order
     needs except the [inventory] slot, which the caller inserts per-chunk (see
     run_policy_backtest: inventory is the only path-dependent piece, and only changes on a fill)."""
     pos = market.index.get_indexer(trades['time'], method='ffill')
@@ -165,9 +167,22 @@ def run_policy_backtest(policy, date: str, coin: str, mode: str, encoder=None,
     lot_size = LOT_SIZE[coin]
     n_buy = n_sell = 0
 
+    # Training inventory (and time_in_episode_s) reset at every hour boundary
+    # (episode_construction_full.py groups by hour), so the simulated position does too: at each
+    # boundary the open position is closed at the last price (mark-to-market into cash) and q
+    # returns to zero. Chunks never straddle a boundary, since their predictions assume one q.
+    hour_id = ((trades['time'] - day_start) // pd.Timedelta(hours=1)).to_numpy()
+    fee = FEE_BPS / 10000.0
+
     i = 0
+    cur_hour = hour_id[0] if n else 0
     while i < n:
-        end = min(i + CHUNK_SIZE, n)
+        if hour_id[i] != cur_hour:
+            cash += q * mid
+            q = 0.0
+            cur_hour = hour_id[i]
+        hour_end = int(np.searchsorted(hour_id, cur_hour, side='right'))
+        end = min(i + CHUNK_SIZE, n, hour_end)
         chunk_obs = np.concatenate([
             ob_components[i:end],
             np.full((end - i, 1), q, dtype=np.float32),
@@ -194,13 +209,13 @@ def run_policy_backtest(policy, date: str, coin: str, mode: str, encoder=None,
             px = prices[j]
 
             if px <= bid:
-                q += lot_size; cash -= bid * lot_size; n_buy += 1
+                q += lot_size; cash -= bid * lot_size * (1 + fee); n_buy += 1
                 mid = px
                 i = j + 1
                 break  # inventory changed -- the rest of this chunk's predictions assumed the
                        # old q and are now stale; discard them, start a fresh chunk from here
             elif px >= ask:
-                q -= lot_size; cash += ask * lot_size; n_sell += 1
+                q -= lot_size; cash += ask * lot_size * (1 - fee); n_sell += 1
                 mid = px
                 i = j + 1
                 break
