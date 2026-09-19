@@ -104,44 +104,20 @@ if __name__ == '__main__':
     
         ticks = pd.date_range(day_start, day_end, freq=f'{TICK_S}s', inclusive='left')
     
-        order_frames = []
-        for d in [DATE, next_date]:
-            try:
-                order_frames.append(read_orders(str(ORDERS), str(MAPDIR), date=d, coin=COIN.lower(),
-                                                 columns=['ts', 'oid'], apply_labels=False))
-            except ValueError:
-                continue
-        orders = pd.concat(order_frames, ignore_index=True)
-    
-        bd_frames = []
-        for d, hours in [(DATE, range(6, 24)), (next_date, range(0, 6))]:
-            for h in hours:
-                try:
-                    bd_h = read_book_diffs(str(BOOKDIFFS), date=d, hour=h, coins=[COIN])
-                except ValueError:
-                    continue
-                bd_h = bd_h[bd_h['user'].isin(addrs) & (bd_h['diff_type'] == 'new')]
-                if len(bd_h):
-                    bd_frames.append(bd_h)
-        quotes = pd.concat(bd_frames, ignore_index=True)
-        log(f"  {len(quotes):,} candidate quote (new) events loaded")
-    
-        relevant_oids = set(quotes['oid'].unique())
-        ts_orders = orders[orders['oid'].isin(relevant_oids)]
-        open_ts = ts_orders.sort_values('ts', kind='mergesort').groupby('oid')['ts'].first()
-        quotes['ts'] = pd.to_datetime(quotes['oid'].map(open_ts).astype('int64'))
-        quotes = quotes.dropna(subset=['ts'])
-    
-        spread_by_addr = {}
-        for addr in addrs & set(quotes['user'].unique()):
-            addr_quotes = quotes[quotes['user'] == addr]
-            bids = addr_quotes[addr_quotes['side'] == 'B'].groupby('ts')['px'].last()
-            asks = addr_quotes[addr_quotes['side'] == 'A'].groupby('ts')['px'].last()
-            own_bid = bids.reindex(ticks, method='ffill')
-            own_ask = asks.reindex(ticks, method='ffill')
-            spread_by_addr[addr] = own_ask - own_bid
-        log(f"  {len(spread_by_addr)} candidates had at least one live quote this day")
-    
+        # Real candidates' own quoted spread comes from the corrected episode corpus (episodes_v2: own quotes
+        # rebuilt exactly from timestamped order events, cancels and fills clearing them), sampled on the 30 s
+        # grid. The earlier version forward-filled the last 'new' book_diffs event, so cancelled quotes persisted.
+        frames = []
+        for f in sorted((PROC / 'episodes_v2').glob(f'{DATE}_{COIN}_h*_1s.parquet')):
+            frames.append(pd.read_parquet(f, columns=['tick_time', 'address', 'own_bid_px', 'own_ask_px']))
+        ep = pd.concat(frames, ignore_index=True)
+        ep = ep[ep['address'].isin(addrs) & ep['tick_time'].isin(ticks)]
+        ep['spread'] = ep['own_ask_px'] - ep['own_bid_px']
+        ep.loc[ep['spread'] <= 0, 'spread'] = np.nan
+        wide = ep.pivot_table(index='tick_time', columns='address', values='spread', aggfunc='last').reindex(ticks)
+        spread_by_addr = {c: wide[c] for c in wide.columns if wide[c].notna().any()}
+        log(f"  {len(spread_by_addr)} candidates had at least one live two-sided quote this day")
+
         spread_df = pd.DataFrame(spread_by_addr, index=ticks)
         real_mm_spread = spread_df.median(axis=1)
         real_mm_n = spread_df.notna().sum(axis=1)
