@@ -342,6 +342,17 @@ Two-sided coverage reaches only a median of 0.764 in this final set, not close t
 
 Within the final candidate set, \textbf{44 of the 100} distinct addresses are simultaneously high-quality market makers in more than one coin. Addresses that made the cut in one coin but not another still scored a median 0.870 in the coin where they \emph{did not} qualify (population median: 0.475); near-misses are still clearly MM-like elsewhere, not scattered noise.
 
+\section{Fast Passive Quoters Outside the Candidate Set}
+\label{sec:fast-makers}
+
+The composite score rewards quote uptime and two-sided coverage, so an address that quotes in flickers shorter than a second, and holds only one side at any instant, can rank below the cutoff even though it is passive and fills often. Whether the candidate set misses such addresses is checked in two steps.
+
+\paragraph{Screen.} Among the 16{,}890 scored address-coin pairs, 155 look like fast passive quoters (post-only share and maker ratio of at least 0.9, at least $10^{6}$ orders, and a median order lifetime under one second). Of these, 41 are among the 169 candidates (43 of the 169 candidates have a median lifetime under one second) and 114 are not (60 BTC, 33 ETH, 21 SOL). The 114 rank from 170 to 2{,}298 in the composite score (quartiles 282, 396 and 551), 19 of them within 50 places of the cutoff, and their median two-sided coverage is 0.07 against 0.14 for the fast candidates: the score places them below the cutoff mainly because they are rarely two-sided.
+
+\paragraph{Quotes of the 19 nearest the cutoff.} Rebuilding their exact quotes from timestamped order events on 2025-12-08 to 10 (the training days of the first evaluation fold, Report 03), and measuring the share of one-second snapshots with both own quotes within 2\,bps of the mid, none of the 19 reaches a quarter of its seconds; two exceed 10\% (an ETH address at 19.8\% and a SOL address at 15.8\%), and most hold both sides in only about 0.1\% of snapshots. They nevertheless fill often: a median of 14 fills per 1{,}000 seconds (range 1.5 to 76), against 2.1 for the candidates that quote away from the touch and 28 for the tight quoters of Report 03. This pattern, frequent fills with almost no two-sided snapshot, is consistent with quotes that exist for shorter than the one-second sampling interval, but that mechanism is not tested here.
+
+\paragraph{Consequence.} The candidate set is not missing tight two-sided quoters at one-second resolution, since none of the nearest excluded addresses qualifies. It is missing, or represents poorly, a class of sub-second quoters that the one-second grid used downstream cannot resolve. These addresses are not added to the candidate set, and the limitation carries into the training data of Reports 02 and 03.
+
 \section{Limitations}
 \label{sec:limitations}
 
@@ -350,6 +361,7 @@ Within the final candidate set, \textbf{44 of the 100} distinct addresses are si
   \item \textbf{Pseudonymity / sub-account fragmentation.} A single address may represent an individual, a bot, or a sub-account of a larger operation (Albers et al.). Candidate \#2's dual-layer quote pattern (Fig.~\ref{fig:footprint}) is a concrete instance: genuine market-making at the touch, bundled with what looks like a separate deep standing-bid strategy under the same address.
   \item \textbf{No ground truth.} Every validation here is internal: statistical separation, clustering agreement, cross-coin consistency, visual inspection. None of it is checked against an external label, since none exists in this dataset.
   \item \textbf{Possible false positives.} Arbitrage strategies or particularly regular TWAP-adjacent flow could plausibly score moderately on these heuristics without being genuine liquidity providers; the top-1\% cutoff (median maker ratio effectively 1.000) mitigates but does not eliminate this risk.
+  \item \textbf{Sub-second quoters are poorly represented.} Fast passive quoters that hold one side at a time rank below the cutoff (114 of 155 in the scored universe), and even the nearest 19 are two-sided in a small fraction of one-second snapshots although they fill often (Section~\ref{sec:fast-makers}); the candidate set and the one-second corpus built from it underrepresent this class.
   \item \textbf{Weakest heuristics.} Inventory turnover ratio and median order lifetime were the least cleanly separated of the seven (Fig.~\ref{fig:heuristics}) and carry the lowest composite weights (0.07, 0.03) accordingly.
 \end{itemize}
 
