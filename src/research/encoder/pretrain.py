@@ -94,7 +94,11 @@ PRICE_IDX = list(range(0, 4 * N_LEVELS, 2))  # even positions
 # accuracy) -- it is the encoder decided on for the primary agent, not an experimental variant.
 # Set ENCODER_NORM_SCHEME=fractional_log1p to reproduce the original (pre-fix) comparison point.
 NORM_SCHEME = os.environ.get('ENCODER_NORM_SCHEME', 'paper_zscore_maxnorm')
-assert NORM_SCHEME in ('fractional_log1p', 'paper_zscore_maxnorm'), NORM_SCHEME
+assert NORM_SCHEME in ('fractional_log1p', 'paper_zscore_maxnorm', 'paper_zscore_p999norm'), NORM_SCHEME
+# 'paper_zscore_p999norm': Guo's z-score price / max-norm volume, but the volume 'max' is the 99.9th
+# percentile of level sizes rather than the absolute maximum. On the corrected book (always a one-tick
+# spread, so price features carry little information) the absolute max (BTC 464, dominated by one
+# outlier level) squashed typical sizes to ~0.005, leaving the encoder almost no input variance.
 
 
 def raw_arrays(df: pd.DataFrame):
@@ -152,7 +156,8 @@ def size_scaler_stats(all_train_features: list):
         return mean, std, None
     price_mean = np.nanmean(cat[:, PRICE_IDX])
     price_std = np.nanstd(cat[:, PRICE_IDX])
-    size_max = np.nanmax(cat[:, SIZE_IDX])
+    size_max = (np.nanpercentile(cat[:, SIZE_IDX], 99.9) if NORM_SCHEME == 'paper_zscore_p999norm'
+                else np.nanmax(cat[:, SIZE_IDX]))
     return price_mean, price_std, size_max
 
 
