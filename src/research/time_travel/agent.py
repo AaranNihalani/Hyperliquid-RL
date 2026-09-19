@@ -5,7 +5,7 @@ from .env import MMEnv, N_ACT
 BETA, GAMMA, EPS0, EPS_DECAY = 0.001, 0.97, 0.2, 0.9999
 
 
-def init_Q(seed, n_states=MMEnv.n_states, scale=1.0):
+def init_Q(seed, n_states=MMEnv.n_states, scale=0.1):
     return np.random.default_rng(seed).normal(0.0, scale, (n_states, N_ACT))
 
 
