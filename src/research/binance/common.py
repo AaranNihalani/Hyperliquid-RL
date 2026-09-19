@@ -11,7 +11,17 @@ def bad_mask(coin, day, thr_bps=20, dilate=30):
     """LOB-v2 data-quality mask: seconds where HL book mid differs from the HL last-trade price by >thr bps, dilated +-dilate s."""
     m = pd.read_parquet(GR/f"hlmid_{coin}_{day}_1000.parquet"); h = pd.read_parquet(GR/f"hl_{coin}_{day}_1000.parquet")
     d = ((m["mid"].reindex(h.index).ffill() - h["last"]) / h["last"] * 1e4).abs() > thr_bps
-    return d.rolling(2*dilate+1, center=True, min_periods=1).max().astype(bool)
+    d = d.rolling(2*dilate+1, center=True, min_periods=1).max().astype(bool)
+    return d | gap_mask(d.index)
+def gap_mask(index, margin_s=60):
+    """True inside the trade-feed outages of data/processed/trade_gaps.csv (all coins alike) from their start to margin_s after their end."""
+    g = pd.read_csv("data/processed/trade_gaps.csv", parse_dates=["start", "end"]).drop_duplicates(["start", "end"])
+    m = np.zeros(len(index), bool)
+    for s, e in zip(g.start, g.end): m |= (index >= s) & (index <= e + pd.Timedelta(seconds=margin_s))
+    return pd.Series(m, index=index)
+def mask_for(index, coin, day):
+    """Boolean array on any grid `index`: the 1 s data-quality mask (book/trade divergence union trade-feed outages) carried onto the grid."""
+    m = bad_mask(coin, day); return m.reindex(index, method="ffill").fillna(False).values.astype(bool)
 def load_mid(coin, day):
     """HL 1s book mid frame on the UTC-day grid (index 00:00..24:00); masked (NaN) in bad windows."""
     m = pd.read_parquet(GR/f"hlmid_{coin}_{day}_1000.parquet")

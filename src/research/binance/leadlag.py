@@ -28,6 +28,7 @@ for coin in COINS:
                 hp = load_mid(coin, day)["mid"].values
             else: hp = h["last"].values
             bp = b["last"].values
+            hp = np.where(mask_for(h.index, coin, day), np.nan, hp)
             ok = ~(np.isnan(hp) | np.isnan(bp)); i0 = np.argmax(ok)
             rh, rb = rets(hp[i0:]), rets(bp[i0:]); bad = np.isnan(rh); rh[bad] = 0; rb[bad] = 0
             c = ccf(rh, rb, L*(10 if dt == 100 else 1))
@@ -82,7 +83,7 @@ for coin in COINS:
         for day in DAYS:
             b, h = load(coin, day, dt)
             hp = load_mid(coin, day)["mid"].values if kind == "mid1s" else h["last"].values
-            bp = b["last"].values; ok = ~(np.isnan(hp)|np.isnan(bp)); i0 = np.argmax(ok)
+            bp = b["last"].values; hp = np.where(mask_for(h.index, coin, day), np.nan, hp); ok = ~(np.isnan(hp)|np.isnan(bp)); i0 = np.argmax(ok)
             rh_, rb_ = rets(hp[i0:]), rets(bp[i0:]); bad = np.isnan(rh_); rh_[bad] = 0; rb_[bad] = 0   # masked LOB windows: both set to 0
             rh_l.append(rh_); rb_l.append(rb_)
         # pooled; day seams ignored except lag windows crossing seams (<=K bins per day, negligible) 

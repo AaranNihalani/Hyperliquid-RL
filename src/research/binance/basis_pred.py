@@ -14,6 +14,7 @@ def daydata(coin, day):
     df["bn_al"] = shifted
     # sub-second BN log prices at t-0.1,-0.3,-0.5,-1.0 (100ms grid)
     for s in (1, 3, 5, 10): df[f"bn_m{s}"] = pd.Series(b100).shift(s).values[::10]
+    mk = mask_for(df.index, coin, day); df.loc[mk, ["hlt", "mid", "spr", "imb", "imb5"]] = np.nan
     return df.copy()
 D = {(c, d): daydata(c, d) for c in COINS for d in DAYS}
 
