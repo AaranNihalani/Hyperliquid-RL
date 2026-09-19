@@ -30,9 +30,13 @@ NAMES = ['obs', 'terminals', 'timeouts', 'real', 'inv_lots', 'inv1_lots', 'mid0'
          'resv_bps', 'spread_bps', 'delta_bps', 'coin_id', 'hour', 'chunk_id', 'addr_id']
 
 
+import os
+
+
 def addr_set(variant):
     if variant.startswith('tight'):
-        t = pd.read_csv(REPO / f'experiments/logged_offline/selection/{variant}.csv')
+        # LO_SELECTION overrides the fold-5 selection file (used by build_fold.py for the other folds)
+        t = pd.read_csv(os.environ.get('LO_SELECTION') or REPO / f'experiments/logged_offline/selection/{variant}.csv')
         return set(zip(t.address, t.coin))
     c = pd.read_csv(LABELS)
     if variant == 'curated':
