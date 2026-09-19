@@ -32,6 +32,7 @@ import json
 import time
 import heapq
 import argparse
+import os
 import warnings
 warnings.filterwarnings('ignore')
 from pathlib import Path
@@ -54,7 +55,8 @@ ORDERS = DATA / 'order_statuses'
 MAPDIR = DATA / 'mapdir'
 PROC = DATA / 'processed'
 SNAP_V2 = PROC / 'lob_snapshots_highfreq_v2'
-OUT_DIR = PROC / 'episodes_v2'
+OUT_DIR = Path(os.environ.get('EP_OUT', PROC / 'episodes_v2'))   # EP_OUT / EP_CANDS: build episodes for an alternative address list
+CAND_PATH = Path(os.environ.get('EP_CANDS', PROC / 'market_maker_candidates.csv'))
 VOL_CUTS_PATH = OUT_DIR / 'vol_cuts.json'
 
 CONFIG = yaml.safe_load(open(REPO / 'configs' / 'base.yaml'))
@@ -344,7 +346,7 @@ def process_day_coin(date, coin, allow_trade_mid=False, out_dir=OUT_DIR, addr_li
     t0 = time.time()
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    cands = pd.read_csv(PROC / 'market_maker_candidates.csv')
+    cands = pd.read_csv(CAND_PATH)
     addrs = sorted(cands.loc[cands['coin'] == coin, 'address'])
     if addr_limit:
         addrs = addrs[:addr_limit]
