@@ -18,6 +18,7 @@ Run from repo root. Pilot-validated methodology applied here at scale; expect a 
 given per-trade event-driven backtesting across 19 days x 3 coins.
 """
 
+import argparse
 import sys
 import time
 import warnings
@@ -52,6 +53,14 @@ plt.rcParams.update({
 })
 COIN_COLORS = {'BTC': '#F7931A', 'ETH': '#627EEA', 'SOL': '#14F195'}
 COINS = ['BTC', 'ETH', 'SOL']
+_ap = argparse.ArgumentParser()
+_ap.add_argument('--trailing-sigma', action='store_true',
+                 help="use the most recent PRIOR trading day's realized volatility (known at the start "
+                      "of the test day) instead of the test day's own, ex-post, realized volatility, "
+                      "and the test day's opening price as the price scale (sensitivity check for "
+                      "the oracle-sigma design; writes as_benchmark_results_trailing.csv)")
+ARGS = _ap.parse_args()
+OUT_CSV = 'as_benchmark_results_trailing.csv' if ARGS.trailing_sigma else 'as_benchmark_results.csv'
 # eta calibrated independently per coin, each against that coin's OWN real median
 # market-maker spread on 2025-12-11 (a med-vol day for all three, not a test day for any of
 # them), matching the model's spread AVERAGED OVER THE FULL TRADING DAY (not just its
@@ -121,8 +130,18 @@ for coin in COINS:
     log(f"Running out-of-sample backtest on {len(test_days)} high-vol test days...")
     for d in test_days:
         date_str = d.strftime('%Y-%m-%d')
-        day_sigma_rel = day_agg[(day_agg['trading_day'] == d) & (day_agg['coin'] == coin)]['realized_vol'].iloc[0]
-        day_sigma = day_sigma_rel * ref_price
+        if ARGS.trailing_sigma:
+            prior = day_agg[(day_agg['coin'] == coin) & (day_agg['trading_day'] < d)].sort_values('trading_day')
+            if prior.empty:
+                log(f"  {date_str}: skipped (no prior trading day for trailing sigma)")
+                continue
+            day_sigma_rel = prior['realized_vol'].iloc[-1]
+            open_tr = read_trades(str(TRADES), date=date_str, coins=[coin])
+            open_tr = open_tr[open_tr['time'] >= d + pd.Timedelta(hours=6)]
+            day_sigma = day_sigma_rel * open_tr.sort_values('time')['px'].iloc[0]
+        else:
+            day_sigma_rel = day_agg[(day_agg['trading_day'] == d) & (day_agg['coin'] == coin)]['realized_vol'].iloc[0]
+            day_sigma = day_sigma_rel * ref_price
         try:
             bt = run_as_backtest(date_str, coin, A, k, eta, day_sigma, lot_size=LOT_SIZES[coin])
         except (ValueError, IndexError) as e:
@@ -142,8 +161,8 @@ for coin in COINS:
             f"fills={total_fills:.0f}, final_equity=${bt['mtm_equity'].iloc[-1]:.2f}")
 
 results_df = pd.DataFrame(results)
-results_df.to_csv(PROC / 'as_benchmark_results.csv', index=False)
-log(f"\nSaved as_benchmark_results.csv ({len(results_df)} rows)")
+results_df.to_csv(PROC / OUT_CSV, index=False)
+log(f"\nSaved {OUT_CSV} ({len(results_df)} rows)")
 
 log("\n" + "=" * 70)
 log("SUMMARY BY COIN (out-of-sample, high-volatility test days)")
@@ -154,6 +173,7 @@ summary = results_df.groupby('coin').agg(
     mean_abs_inv=('mean_abs_inventory', 'mean'),
     mean_final_equity=('final_equity', 'mean'),
     std_final_equity=('final_equity', 'std'),
+    se_final_equity=('final_equity', lambda x: x.std() / np.sqrt(len(x))),
     pct_profitable_days=('final_equity', lambda x: (x > 0).mean()),
 )
 log(summary.to_string())
@@ -170,5 +190,6 @@ for ax, coin in zip(axes, COINS):
         ax.set_ylabel('final mark-to-market equity (USD)')
 fig.suptitle('AS Benchmark: Out-of-Sample P&L on High-Volatility Test Days', y=1.03)
 plt.tight_layout()
-plt.savefig(FIG_DIR / '13_as_oos_results.png')
-log("saved 13_as_oos_results.png")
+if not ARGS.trailing_sigma:
+    plt.savefig(FIG_DIR / '13_as_oos_results.png')
+    log("saved 13_as_oos_results.png")
