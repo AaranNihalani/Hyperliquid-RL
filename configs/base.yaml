@@ -44,14 +44,14 @@ env:
                            # benchmark scripts use 30s for their own snapshot cadence.
                            # episode_tick_ms below is the RL episode's own dedicated resolution;
                            # the two are independent.
-  episode_tick_ms: 70      # RL episode decision frequency in milliseconds -- at or above genuine
+  episode_tick_ms: 1000    # RL episode decision frequency in milliseconds (the corrected pipeline uses 1 s ticks; the original design used 70 ms) -- at or above genuine
                            # block-time resolution (Report 00's measured median ~83-89ms), per
                            # Report 02 Section 2's episode design. episode_construction_full.py
                            # always passes --tick-ms 70 explicitly; this is its fallback default.
   inventory_penalty: 1.0e-4  # lambda for inventory risk (explicit decimal: bare "1e-4" parses as
                               # a YAML string, not a float, under PyYAML's safe_load)
   spread_penalty: 1.0e-3     # penalty for quoting too wide (same fix)
-  reward_dampening_eta: 0.99   # AMM-ORL's reported experimental value (their eta, dampens
+  reward_dampening_eta: 0.5    # Guo, Lin & Huang's eta (Attn-LOB Eq. 13; the value used in Report 02/03), dampens
                                 # holding PnL: DP_t = HP_t - max(0, eta*HP_t)) -- distinct from
                                 # the AS benchmark's own risk-aversion eta (Report 02 Section 8).
                                 # To be tuned on the validation folds, not assumed final.
@@ -66,7 +66,7 @@ agent:
                                  # split, since the state design differs from CreditRL's
   learning_rate: 3.0e-4    # explicit decimal: bare "3e-4" parses as a YAML string under safe_load
   batch_size: 256
-  gamma: 0.999             # matches CreditRL's validation-tuned value (Report 02 Section 6.1)
+  gamma: 0.99              # used for the reported results (Report 02 Section 5.1); CreditRL's 0.999 corresponds to its longer horizon
   n_steps: 1               # TD steps
   cql_alpha: 0.1           # CQL conservatism weight (d3rlpy's "conservative_weight"). CreditRL's
                            # own value (5.0) flattened this project's critic into near-total
@@ -85,8 +85,8 @@ agent:
                            # than regressing a direct target), so it is more vulnerable to
                            # dropout's added stochasticity on already-noisy signal dimensions.
   action_scaler: min_max   # d3rlpy scaler name, applied to the action space
-  scaler: min_max          # d3rlpy scaler name, applied to observations
-  reward_scaler: min_max   # d3rlpy scaler name, applied to the reward column
+  scaler: min_max          # LEGACY (min/max scalers were replaced by winsorised standardisation; see cql_trainer.build_cql_config(scaling='standard')). d3rlpy scaler name, applied to observations
+  reward_scaler: min_max   # LEGACY (the corrected pipeline uses a scale-only reward scaler). d3rlpy scaler name, applied to the reward column
   n_action_samples: 10     # actions sampled per state for the CQL log-sum-exp regularization term
   alpha_threshold: 10      # Lagrangian dual threshold (tau). The CQL paper (Kumar et al. 2020)
                            # uses this Lagrange variant with tau=10.0 for its main continuous-
@@ -105,7 +105,7 @@ agent:
                            # collapsing the actor to a state-independent constant action. A fixed
                            # temperature is the standard alternative for this failure mode
                            # (Haarnoja et al. 2018; e.g. stable-baselines3's `ent_coef`).
-  initial_temperature: 0.2 # the original SAC paper's commonly-cited fixed value for continuous
+  initial_temperature: 0.01 # fixed entropy temperature used for the reported results (train.py --temperature 0.01); 0.2 is the SAC paper's commonly-cited value for continuous
                            # control.
   critic_weight_decay: 1.0e-4  # CreditRL's value (Appendix B.1); confirmed healthy for this
                            # project's critic.
@@ -123,7 +123,7 @@ agent:
   # 'mean' is overridden below to a quantile-regression critic instead.
 
 training:
-  n_steps: 100_000
+  n_steps: 100_000         # the reported logged-data runs use 200_000 (src/research/logged_offline/train.py --n-steps)
   eval_interval: 5_000
   checkpoint_interval: 10_000
 
