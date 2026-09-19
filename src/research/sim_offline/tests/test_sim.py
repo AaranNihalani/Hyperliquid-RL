@@ -1,3 +1,4 @@
+import pandas as pd
 import numpy as np
 from types import SimpleNamespace
 from src.research.sim_offline import sim
@@ -133,3 +134,26 @@ def test_pnl_identity_with_initial_inventory():
         total = val + liq - inv0[b] * md.mid[s] * lot + (inv0[b] - inv0[b]) * 0
         # value change = final wealth - initial wealth(inv0*mid0*lot)
         assert np.isclose(total, o['pnl_usd'][b].sum(), atol=1e-6), (total, o['pnl_usd'][b].sum())
+
+
+def test_embedding_causality_and_alignment():
+    """Perturb snapshots strictly after tick K: embeddings at ticks <= K must be unchanged; embedding index = window's last tick."""
+    import torch
+    from src.agents import encoder_bridge as eb
+    from src.research.sim_offline.market import ENC_CKPT
+    enc = eb.load_encoder(ENC_CKPT, 'cpu'); m, sd, smax = eb.get_size_scaler('BTC')
+    df = eb.load_day_coin('2025-12-10', 'BTC').iloc[:400].copy()
+    df2 = df.copy(); K = 250
+    num = [c for c in df2.columns if c.endswith(tuple('0123456789')) and c != 'date']
+    df2.iloc[K + 1:, [df2.columns.get_loc(c) for c in num]] *= 1.37
+    orig = eb.load_day_coin
+    try:
+        eb.load_day_coin = lambda d, c: df; e1 = eb.per_second_embeddings(enc, '2025-12-10', 'BTC', m, sd, size_max=smax)
+        eb.load_day_coin = lambda d, c: df2; e2 = eb.per_second_embeddings(enc, '2025-12-10', 'BTC', m, sd, size_max=smax)
+    finally:
+        eb.load_day_coin = orig
+    a1 = np.stack(e1.to_numpy()); a2 = np.stack(e2.to_numpy())
+    idx = e1.index; t_K = pd.Timestamp(df.tick_time.iloc[K]); ok = idx <= t_K
+    assert ok.sum() > 100 and np.array_equal(a1[ok], a2[ok])          # unchanged at ticks <= K
+    assert not np.array_equal(a1[~ok], a2[~ok])                        # sanity: future ticks did change
+    assert idx[0] == pd.Timestamp(df.tick_time.iloc[eb.WINDOW - 1])   # indexed by window's LAST tick

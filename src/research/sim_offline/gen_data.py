@@ -15,6 +15,7 @@ def main():
     p.add_argument('--chunk', type=int, default=1500)
     p.add_argument('--seed', type=int, default=0)
     p.add_argument('--p-inv0', type=float, default=0.8, help='share of episodes starting with uniform random inventory in [-omega, omega] lots')
+    p.add_argument('--emb', action='store_true', help='append the 64-d frozen encoder embedding to the observation')
     p.add_argument('--wait', action='store_true')
     a = p.parse_args()
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
@@ -23,6 +24,7 @@ def main():
         for ci, coin in enumerate(COINS):
             t0 = time.time()
             md = MarketDay(coin, day, wait=a.wait)
+            if a.emb: md.load_emb()
             rng = np.random.default_rng([a.seed, di, ci])
             parts = []; shares = {}
             for c0 in range(0, a.episodes, a.chunk):
@@ -30,7 +32,7 @@ def main():
                 starts = md.episode_starts(n, rng)
                 pol = BehaviourMix(n, rng)
                 inv0 = np.where(rng.random(n) < a.p_inv0, rng.integers(-cfg.omega, cfg.omega + 1, n), 0).astype(float)
-                o = rollout(md, starts, pol, cfg, inv0=inv0)
+                o = rollout(md, starts, pol, cfg, inv0=inv0, emb=a.emb)
                 fam = np.repeat(pol.fam.astype(np.int8)[:, None], cfg.T, 1)
                 o['inv0'] = np.repeat(o['inv0'][:, None], cfg.T, 1).astype(np.float32); o['fam'] = fam; o['start'] = np.repeat(starts[:, None], cfg.T, 1).astype(np.int32)
                 parts.append(o)

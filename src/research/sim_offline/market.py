@@ -27,6 +27,27 @@ N_STATIC = len(STATIC_NAMES)  # 27
 IDX_RV5 = STATIC_NAMES.index('rv_5m')
 
 
+ENC_CKPT = REPO / 'experiments/20260919_103324_lob_encoder_pretrain_paper_zscore_p999norm/encoder_best.pt'
+EMB_CACHE = REPO / 'experiments/sim_offline/cache'
+
+
+def compute_embeddings(coin, date, tick_ns0, T, device='cpu', encoder=None):
+    """(T,64) float32; row k = embedding of the window whose LAST tick is k (snapshots <= k only).
+    Ticks without a window (first WINDOW-1 s) take the first embedding (bounded warm-up; episodes start >= 1800)."""
+    from src.agents.encoder_bridge import load_encoder, per_second_embeddings, get_size_scaler
+    enc = encoder or load_encoder(ENC_CKPT, device)
+    m, sd, smax = get_size_scaler(coin)
+    es = per_second_embeddings(enc, date, coin, m, sd, size_max=smax, device=device)
+    pos = ((es.index.to_numpy().astype('datetime64[ns]').astype('int64') - tick_ns0) // 10 ** 9).astype(int)
+    emb = np.full((T, 64), np.nan, np.float32)
+    emb[pos] = np.stack(es.to_numpy())
+    first = pos.min()
+    emb[:first] = emb[first]
+    # snapshot gaps (if any) are forward-filled, i.e. use the latest window <= k
+    import pandas as _pd
+    return _pd.DataFrame(emb).ffill().to_numpy().astype(np.float32)
+
+
 class MarketDay:
     def __init__(self, coin, date, wait=False, poll=60):
         self.coin, self.date = coin, date
@@ -72,6 +93,15 @@ class MarketDay:
         F = pd.DataFrame(F).ffill().fillna(0).to_numpy()
         self.F = F.astype(np.float32)
         assert self.F.shape[1] == N_STATIC
+        self.tick_ns0 = int(z['tick_ns'][0]); self.emb = None
+
+    def load_emb(self, device='cpu'):
+        EMB_CACHE.mkdir(parents=True, exist_ok=True)
+        p = EMB_CACHE / f'{self.date}_{self.coin}_emb.npy'
+        if not p.exists():
+            np.save(p, compute_embeddings(self.coin, self.date, self.tick_ns0, self.T, device))
+        self.emb = np.load(p); assert self.emb.shape == (self.T, 64) and np.isfinite(self.emb).all()
+        return self
 
     def episode_starts_nonoverlap(self, n, rng):
         """Up to n non-overlapping (gap-free) episode windows, random phase, for evaluation."""

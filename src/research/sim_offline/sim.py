@@ -76,7 +76,7 @@ def step_fills(bid_q, ask_q, inv, tmin, tmax, bid_t, ask_t, omega):
     return fb, fa, bpx, apx
 
 
-def rollout(md, starts, policy, cfg=None, keep=True, inv0=None):
+def rollout(md, starts, policy, cfg=None, keep=True, inv0=None, emb=False):
     """policy(obs (B,D), ctx dict) -> (B,2) actions in [0,1].  Episodes are independent (start inv 0, value 0)."""
     cfg = cfg or SimCfg()
     coin = md.coin; lot = LOT[coin]; mb, ms = cfg.mb(coin)
@@ -90,7 +90,7 @@ def rollout(md, starts, policy, cfg=None, keep=True, inv0=None):
     for j in range(T):
         k = starts + j
         F = md.F[k]
-        obs = build_obs(F, inv, j, coin, T)
+        obs = build_obs(F, inv, j, coin, T, extra=md.emb[k] if emb else None)
         if keep and obs_all is None:
             obs_all = np.zeros((B, T, obs.shape[1]), np.float32)
         if keep:
