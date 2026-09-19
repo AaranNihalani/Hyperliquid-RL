@@ -24,7 +24,7 @@ def decompose():
     from src.research.logged_offline.bc import BCPolicy
     from src.research.logged_offline import policies as P
     pol = {}
-    for n in ('tight25', 'tight10', 'bc_tight25', 'bc_tight10'):
+    for n in ('tight25', 'tight25_rebate', 'tight10', 'bc_tight25', 'bc_tight10'):
         meta = json.load(open(RUNS / n / 'meta.json'))['args']; sc = load_scales(meta['scales'])
         a = BCPolicy(str(RUNS / n / 'bc.pt')) if (RUNS / n / 'bc.pt').exists() else d3rlpy.load_learnable(str(RUNS / n / 'policy_final.d3'), device='cuda:0')
         pol[n] = (lambda obs, ctx, a=a: np.clip(a.predict(obs), 0, 1), ReplayCfg(max_bps=sc, fee_bps=0.0))
@@ -63,13 +63,13 @@ def real():
 
 
 def figures():
-    runs = ['tight25', 'tight10', 'bc_tight25', 'bc_tight10']; J = {r: json.load(open(EV / f'{r}.json')) for r in ('tight25', 'tight10')}
+    J = {r: json.load(open(EV / f'{r}.json')) for r in ('tight25', 'tight10', 'tight25_rebate')}
     # (1) reward vs fee
     fig, ax = plt.subplots(1, 3, figsize=(12.5, 3.9), sharey=False); fees = ['1.5', '0.0', '-0.3']
-    styles = {'tight25': ('#C0392B', 'o-'), 'tight10': ('#E39A2D', 's-'), 'bc_tight25': ('#C0392B', 'o--'), 'bc_tight10': ('#E39A2D', 's--'), 'AS(g=2,k=1)': ('#2E8B57', '^-'), 'random': ('#777', 'v:')}
+    styles = {'tight25': ('#C0392B', 'o-'), 'tight25_rebate': ('#8E44AD', 'D-'), 'tight10': ('#E39A2D', 's-'), 'bc_tight25': ('#C0392B', 'o--'), 'bc_tight10': ('#E39A2D', 's--'), 'AS(g=2,k=1)': ('#2E8B57', '^-'), 'random': ('#777', 'v:')}
     for a, c in zip(ax, COINS):
         for nm, (col, st) in styles.items():
-            src = J['tight25'] if nm in ('tight25', 'bc_tight25', 'AS(g=2,k=1)', 'random') else J['tight10']
+            src = J['tight25'] if nm in ('tight25', 'bc_tight25', 'AS(g=2,k=1)', 'random') else (J['tight25_rebate'] if nm == 'tight25_rebate' else J['tight10'])
             k = [x for x in src['backtest'] if x.endswith('_' + c)][0]; v = [src['backtest'][k][f'fee{f}']['R'][nm] for f in fees]
             a.errorbar(range(3), [x[0] for x in v], yerr=[[x[0] - x[1] for x in v], [x[2] - x[0] for x in v]], fmt=st, color=col, ms=4, capsize=2, label=nm)
         a.set_xticks(range(3)); a.set_xticklabels(['+1.5', '0', '-0.3']); a.set_xlabel('maker fee (bps)'); a.set_title(c, fontsize=10); a.grid(alpha=.25)
@@ -87,13 +87,13 @@ def figures():
     # (3) decomposition
     p = EV / 'decomposition_fee0.csv'
     if p.exists():
-        d = pd.read_csv(p); pols = ['tight25', 'tight10', 'bc_tight25', 'bc_tight10', 'AS(g=2,k=1)', 'random']
+        d = pd.read_csv(p); pols = ['tight25', 'tight25_rebate', 'tight10', 'bc_tight25', 'bc_tight10', 'AS(g=2,k=1)', 'random']
         fig, ax = plt.subplots(1, 3, figsize=(12.5, 3.9))
         for a, c in zip(ax, COINS):
             g = d[d.coin == c].set_index('policy').loc[pols]; x = np.arange(len(pols)); w = .27
             a.bar(x - w, g.dampened_pnl, w, color='#3B6EA8', label='dampened PnL'); a.bar(x, g.trading_pnl, w, color='#2E8B57', label='trading PnL')
             a.bar(x + w, -g.inventory_penalty, w, color='#C0392B', label='inventory penalty (negative)')
-            a.set_xticks(x); a.set_xticklabels([n.replace('AS(g=2,k=1)', 'AS-like') for n in pols], rotation=35, ha='right', fontsize=8); a.set_title(c, fontsize=10); a.axhline(0, color='k', lw=.6); a.grid(alpha=.25)
+            a.set_xticks(x); a.set_xticklabels([n.replace('AS(g=2,k=1)', 'AS-like').replace('tight25_rebate', 't25 rebate') for n in pols], rotation=35, ha='right', fontsize=8); a.set_title(c, fontsize=10); a.axhline(0, color='k', lw=.6); a.grid(alpha=.25)
         ax[0].set_ylabel('reward term per episode'); ax[0].legend(fontsize=7)
         fig.suptitle('Where the replay reward is lost (zero fee)', fontweight='bold', fontsize=10); fig.tight_layout(); fig.savefig(FIG / '11_reward_decomposition.png', dpi=150); plt.close(fig)
 

@@ -10,7 +10,7 @@ Four reports live in `reports/` (LaTeX sources in `reports/tex/`):
 | 00 | Market-maker identification | Complete; fast-passive-quoter section added |
 | 01 | Order-flow regimes | Complete; literature tests and Binance feasibility pilot added |
 | 02 | RL training design | Complete; ETH benchmark recalibrated; evaluation protocol updated |
-| 03 | Training and evaluation results | Complete for the runs done (fold 5); a rebate-trained variant is being added |
+| 03 | Training and evaluation results | Complete for the runs done (fold 5), including the rebate-trained variant |
 
 ## Where the project stands
 
@@ -37,8 +37,8 @@ final evaluation). Behaviour-cloning baselines and the tight-quoter datasets are
 
 ## Running / next
 
-- `lo_tight25_rebate`: Cal-QL on TIGHT25 trained with the -0.3 bps rebate in the reward; scored automatically
-  by `experiments/logged_offline/queue4.sh`, then added to Report 03 as a further row.
+- Done: the rebate-trained TIGHT25 policy (-0.3 bps in the training reward) is indistinguishable from the zero-fee
+  TIGHT25 policy (Report 03, Section 6.2).
 - Independent read-only reviews of the four reports, then fixes.
 - Discussion points for the supervisor (written into the reports): whether the makers' profit depends on hedging
   on another venue (Binance lead-lag pilot, Report 01 Section 11), the tightness threshold, and the reward's
