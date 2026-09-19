@@ -1,35 +1,33 @@
-"""Logged-data (real market maker) offline dataset from episodes_v2, in the SAME 32-d state / Guo action / Guo reward
-parameterisation as sim_offline.  See RESULTS.md for the conventions.
+"""Real logged market-maker dataset (episodes_v2) in Guo's design.  Stores RAW per-decision quantities; the action
+scaling, fee scenario and reward clipping are applied at load time (data.py), so ablations need no rebuild.
 
-Timing (episodes_v2): row i = state at tick i (quote/inventory live AFTER events <= tick i); row i+1 carries the outcome of
-the quote held during (i, i+1] (fills, trading_pnl_raw, holding_pnl_raw marked at mid_{i+1}).  Hence decision i:
-  obs_i = [market F(k_i) | slog(inv_i/LOT) | j/T | coin onehot],  action_i = mapped quote at row i,
-  reward_i from row i+1 (identical to sim.rollout: orders rest over (t_i, t_i+1], reward marks mid_{i+1}).
-Action mapping (sim.py definition): A2 = 2*half_spread_bps/max_spread clip [0,1];
-  delta = -sign(inv)*reservation_offset_bps clip [0,max_bias], A1 = delta/max_bias.
-  FLAT (|inv_lots| < FLAT_LOTS=0.5): sim.py sets sign(0)=0 so A1 has no effect on quotes; the label used is
-  |reservation_offset| / max_bias (magnitude of the real skew, guo_dataset convention) -- harmless to the sim.
-Only two-sided ticks are decisions.  A run of consecutive decisions is cut into 300-tick chunks; every chunk (also one that
-ends at a gap in two-sided quoting or at a 300 boundary) ends with an extra observation-only row (next tick's state,
-dummy action, reward 0) flagged timeout=1 (truncation, NOT terminal) so d3rlpy bootstraps from the real next state.
-Chunks < MIN_LEN decisions are dropped.  Ticks with k < MIN_LOOKBACK (1800 s) are not decisions (features need lookback).
+Timing (episodes_v2): row i = state at tick i (quotes/inventory live AFTER events <= tick i); row i+1 carries the outcome of
+the quote held during (i, i+1] (fills, trading_pnl_raw, holding_pnl_raw marked at mid_{i+1}).  Decision i:
+  obs_i = [market F(k_i) (27) | slog(inv_i/LOT) | j/T | coin onehot(3)]  (+ 64-d frozen encoder embedding in `emb`),
+  quote_i = the live two-sided quote at row i, outcome from row i+1 (same timing as replay.rollout).
+Stored quote descriptors: resv_bps = (quote mid - mid)/mid*1e4 (signed), spread_bps = 2*half_spread_bps,
+  delta_bps = -sign(inv)*resv_bps for non-flat states (|inv_lots| >= FLAT_LOTS=0.5) and |resv_bps| when flat
+  (replay ignores A1 when flat; sign(0)=0).
+Only two-sided ticks are decisions.  Consecutive decisions form runs, cut into chunks of --chunk-len ticks; each chunk
+ends with an extra observation-only row (next tick's state, reward 0) flagged timeout=1 (truncation, not terminal).
+Rows with |inventory| > omega (row i or i+1) are not decisions (they split chunks; counted).  Chunks < MIN_LEN dropped.
+Ticks with k < 1800 (feature lookback) are not decisions.  Inventory in episodes_v2 is hour-relative (resets each hour).
 """
-import argparse, json, sys, time
+import argparse, json, sys
 from pathlib import Path
 from concurrent.futures import ProcessPoolExecutor
 import numpy as np, pandas as pd
 
 REPO = Path(__file__).resolve().parents[3]; sys.path.insert(0, str(REPO))
-from src.research.sim_offline.market import MarketDay, LOT, COINS, T_EP, MIN_LOOKBACK, N_STATIC
-from src.research.sim_offline.sim import MAX_BPS, build_obs, SimCfg
+from src.research.logged_offline.market import MarketDay, LOT, COINS, MIN_LOOKBACK, N_STATIC, build_obs
+from src.research.logged_offline.replay import ReplayCfg
 
 EP = REPO / 'data/processed/episodes_v2'
 LABELS = REPO / 'data/processed/market_maker_candidate_labels.csv'
 FLAT_LOTS, MIN_LEN = 0.5, 30
-OMEGA = SimCfg.omega   # rows with |inventory| > omega lots (at row i or i+1) are not decisions (split chunks); counted in stat['n_inv_excluded']
-CLIP_SIGMA = 20.0
-ETA, ZETA = SimCfg.eta, SimCfg.zeta
-NAMES = ['obs', 'act', 'rew', 'terminals', 'timeouts', 'dp', 'tp', 'ip', 'fill', 'inv_lots', 'real', 'delta_raw', 'a2_raw', 'coin_id', 'hour']
+OMEGA = 10
+NAMES = ['obs', 'terminals', 'timeouts', 'real', 'inv_lots', 'inv1_lots', 'mid0', 'tr_usd', 'ho_usd', 'notional_usd', 'fill',
+         'resv_bps', 'spread_bps', 'delta_bps', 'coin_id', 'hour', 'chunk_id', 'addr_id']
 
 
 def addr_set(variant):
@@ -40,14 +38,16 @@ def addr_set(variant):
 
 
 def process(args):
-    date, coin, variant = args
-    keys = addr_set(variant); addrs = {a for a, c in keys if c == coin}
-    md = MarketDay(coin, date); lot = LOT[coin]; mb, ms = MAX_BPS[coin]
+    date, coin, variant, chunk_len, with_emb = args
+    addrs = {a for a, c in addr_set(variant) if c == coin}
+    md = MarketDay(coin, date)
+    if with_emb: md.load_emb()
+    lot = LOT[coin]
     t0 = pd.Timestamp(date) + pd.Timedelta(hours=6)
-    parts = []; stat = dict(n_inv_excluded=0, n_ticks=0, n_two=0, n_chunks=0, n_drop_short=0)
+    aid = {a: i for i, a in enumerate(sorted(addrs))}
+    parts = []; stat = dict(n_inv_excluded=0, n_ticks=0, n_two=0, n_chunks=0, n_drop_short=0); cid = 0
     for h in range(24):
-        p = EP / f'{date}_{coin}_h{h:02d}_1s.parquet'
-        d = pd.read_parquet(p)
+        d = pd.read_parquet(EP / f'{date}_{coin}_h{h:02d}_1s.parquet')
         d = d[d.address.isin(addrs)]
         if not len(d): continue
         for addr, g in d.groupby('address', sort=False):
@@ -62,92 +62,58 @@ def process(args):
             dec = two & (k >= MIN_LOOKBACK) & (k + 1 < md.T) & md.valid[kk] & md.valid[kk + 1] & np.isfinite(mid) & (mid > 0)
             invok = np.abs(inv) <= OMEGA; invok = invok & np.append(invok[1:], False)
             stat['n_inv_excluded'] += int((dec & ~invok).sum()); dec &= invok
-            dec[-1] = False                                       # need row i+1 for the outcome
-            # runs
+            dec[-1] = False
             idx = np.flatnonzero(dec)
             if not len(idx): continue
-            brk = np.flatnonzero(np.diff(idx) != 1) + 1
-            for run in np.split(idx, brk):
-                for c0 in range(0, len(run), T_EP):
-                    ch = run[c0:c0 + T_EP]
+            tr_all = g.trading_pnl_raw.to_numpy(); ho_all = g.holding_pnl_raw.to_numpy()
+            nt_all = (np.nan_to_num(g.fill_buy_sz.to_numpy() * g.fill_buy_vwap.to_numpy()) + np.nan_to_num(g.fill_sell_sz.to_numpy() * g.fill_sell_vwap.to_numpy()))
+            fl_all = (g.fill_buy_sz.to_numpy() > 0) | (g.fill_sell_sz.to_numpy() > 0)
+            resv_all = g.reservation_offset_bps.to_numpy(); half_all = g.half_spread_bps.to_numpy()
+            for run in np.split(idx, np.flatnonzero(np.diff(idx) != 1) + 1):
+                for c0 in range(0, len(run), chunk_len):
+                    ch = run[c0:c0 + chunk_len]
                     if len(ch) < MIN_LEN: stat['n_drop_short'] += 1; continue
-                    stat['n_chunks'] += 1
-                    rows = np.concatenate([ch, [ch[-1] + 1]])    # + extra observation-only row
-                    L = len(ch)
-                    jj = np.arange(L + 1)
-                    obs = build_obs(md.F[k[rows]], inv[rows], 0, coin)
-                    obs[:, N_STATIC + 1] = jj / T_EP
-                    m0 = mid[ch]; sc = 1e4 / (lot * m0)
-                    tr = g.trading_pnl_raw.to_numpy()[ch + 1]; ho = g.holding_pnl_raw.to_numpy()[ch + 1]
-                    dP = (tr + ho) * sc; TP = tr * sc
-                    DP = dP - np.maximum(0, ETA * dP)
-                    IP = ZETA * inv[ch + 1] ** 2
-                    fill = ((g.fill_buy_sz.to_numpy()[ch + 1] > 0) | (g.fill_sell_sz.to_numpy()[ch + 1] > 0))
-                    resv = g.reservation_offset_bps.to_numpy()[ch]; half = g.half_spread_bps.to_numpy()[ch]
-                    ic = inv[ch]; flat = np.abs(ic) < FLAT_LOTS
-                    delta = np.where(flat, np.abs(resv), -np.sign(ic) * resv)
-                    a2r = 2 * half / ms
-                    def ext(x, fillv=0.0): return np.concatenate([x, [fillv]])
-                    rec = dict(obs=obs.astype(np.float32),
-                               act=np.column_stack([ext(np.clip(delta / mb, 0, 1), .5), ext(np.clip(a2r, 0, 1), .5)]).astype(np.float32),
-                               rew=ext(DP + TP - IP), terminals=np.zeros(L + 1, np.float32), timeouts=ext(np.zeros(L), 1.0),
-                               dp=ext(DP), tp=ext(TP), ip=ext(IP), fill=ext(fill.astype(float)), inv_lots=ext(ic),
-                               real=ext(np.ones(L), 0.0), delta_raw=ext(delta / mb), a2_raw=ext(a2r), coin_id=np.full(L + 1, COINS.index(coin)),
-                               hour=np.full(L + 1, h))
-                    # flat marker for stats: encode via inv_lots
-                    parts.append(rec)
-    out = {k: np.concatenate([r[k] for r in parts]) for k in NAMES} if parts else None
-    return (date, coin), out, stat
+                    stat['n_chunks'] += 1; cid += 1
+                    rows = np.concatenate([ch, [ch[-1] + 1]]); L = len(ch)
+                    obs = build_obs(md.F[k[rows]], inv[rows], 0, coin, T=chunk_len,
+                                    extra=md.emb[k[rows]] if with_emb else None)
+                    obs[:, N_STATIC + 1] = np.arange(L + 1) / chunk_len
+                    ic = inv[ch]; flat = np.abs(ic) < FLAT_LOTS; resv = resv_all[ch]
+                    def ext(x, v=0.0): return np.concatenate([np.asarray(x, np.float64), [v]])
+                    parts.append(dict(obs=obs.astype(np.float32), terminals=np.zeros(L + 1, np.float32), timeouts=ext(np.zeros(L), 1.0),
+                                      real=ext(np.ones(L)), inv_lots=ext(ic), inv1_lots=ext(inv[ch + 1]), mid0=ext(mid[ch], 1.0),
+                                      tr_usd=ext(tr_all[ch + 1]), ho_usd=ext(ho_all[ch + 1]), notional_usd=ext(nt_all[ch + 1]),
+                                      fill=ext(fl_all[ch + 1].astype(float)), resv_bps=ext(resv), spread_bps=ext(2 * half_all[ch]),
+                                      delta_bps=ext(np.where(flat, np.abs(resv), -np.sign(ic) * resv)),
+                                      coin_id=np.full(L + 1, COINS.index(coin)), hour=np.full(L + 1, h), chunk_id=np.full(L + 1, cid), addr_id=np.full(L + 1, aid[addr] + 1000 * COINS.index(coin))))
+    keys = NAMES
+    return (date, coin), ({k: np.concatenate([r[k] for r in parts]) for k in keys} if parts else None), stat
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--variant', choices=['curated', 'all'], required=True)
     ap.add_argument('--days', nargs='+', required=True); ap.add_argument('--out', required=True)
+    ap.add_argument('--chunk-len', type=int, default=300); ap.add_argument('--emb', action='store_true')
     ap.add_argument('--workers', type=int, default=6)
     a = ap.parse_args()
-    tasks = [(d, c, a.variant) for d in a.days for c in COINS]
     res = {}
     with ProcessPoolExecutor(a.workers) as ex:
-        for key, out, stat in ex.map(process, tasks):
-            print(key, {k: v for k, v in stat.items()}, 0 if out is None else len(out['rew']), flush=True); res[key] = (out, stat)
-    D = {k: np.concatenate([o[k] for o, _ in res.values() if o is not None]) for k in NAMES}
-    # per-coin reward clipping at +-CLIP_SIGMA winsorised sigma (sigma = std of reward clipped to its p0.1..p99.9, per coin)
-    rl = D['real'] > 0; D['rew_raw'] = D['rew'].copy(); clipinfo = {}
-    for ci, c in enumerate(COINS):
-        m = rl & (D['coin_id'] == ci)
-        if not m.any(): continue
-        lo, hi = np.percentile(D['rew'][m], [0.1, 99.9]); sig = float(np.clip(D['rew'][m], lo, hi).std())
-        big = m & (np.abs(D['rew']) > CLIP_SIGMA * sig)
-        D['rew'][m] = np.clip(D['rew'][m], -CLIP_SIGMA * sig, CLIP_SIGMA * sig)
-        clipinfo[c] = dict(wins_sigma=sig, n_clipped=int(big.sum()), frac_clipped=float(big.sum() / m.sum()))
+        for key, out, stat in ex.map(process, [(d, c, a.variant, a.chunk_len, a.emb) for d in a.days for c in COINS]):
+            print(key, stat, 0 if out is None else len(out['real']), flush=True); res[key] = (out, stat)
+    D = {}; off = 0
+    for (key, (o, _)) in res.items():
+        if o is None: continue
+        o['chunk_id'] = o['chunk_id'] + off; off = o['chunk_id'].max() + 1
+    for k in NAMES: D[k] = np.concatenate([o[k] for o, _ in res.values() if o is not None])
+    obs = D['obs']
+    if a.emb:
+        D['obs'] = obs[:, :N_STATIC + 5]; D['emb'] = obs[:, N_STATIC + 5:].astype(np.float16)
+    D['chunk_len'] = np.array(a.chunk_len)
     np.savez(a.out, **D)
-    # stats
-    r = D['real'] > 0; rew, dp, tp, ip = (D[k][r] for k in ('rew', 'dp', 'tp', 'ip'))
-    v = rew.var()
-    stats = dict(variant=a.variant, days=a.days, n_rows_incl_extra=int(len(r)), n_decisions=int(r.sum()),
-                 n_chunks=int((D['timeouts'] > 0).sum()), fill_frac=float(D['fill'][r].mean()),
-                 reward_mean=float(rew.mean()), reward_std=float(rew.std()),
-                 var_share_cov={k: float(np.cov(s, rew)[0, 1] / v * sg) for k, s, sg in (('DP', dp, 1), ('TP', tp, 1), ('IP', ip, -1))},
-                 var_share_own={k: float(x.var() / (dp.var() + tp.var() + ip.var())) for k, x in (('DP', dp), ('TP', tp), ('IP', ip))},
-                 per_coin={})
-    inv = D['inv_lots'][r]; nf = np.abs(inv) >= FLAT_LOTS
-    dl = D['delta_raw'][r]; a2 = D['a2_raw'][r]
-    stats['reward_clip_20sigma'] = clipinfo; stats['n_inv_excluded_total'] = int(sum(st['n_inv_excluded'] for _, st in res.values())); stats['n_ticks_candidates'] = int(sum(st['n_ticks'] for _, st in res.values()))
-    stats.update(flat_frac=float(1 - nf.mean()), A1_nonflat_delta_lt0=float((dl[nf] < 0).mean()), A1_nonflat_clip_hi=float((dl[nf] > 1).mean()),
-                 A1_nonflat_mean=float(np.clip(dl[nf], 0, 1).mean()), A2_clip_hi=float((a2 > 1).mean()), A2_mean=float(np.clip(a2, 0, 1).mean()),
-                 abs_inv_lots_pct={q: float(np.percentile(np.abs(inv), q)) for q in (50, 90, 99, 99.9)})
-    for ci, c in enumerate(COINS):
-        m = r & (D['coin_id'] == ci)
-        if m.any():
-            stats['per_coin'][c] = dict(n=int(m.sum()), fill=float(D['fill'][m].mean()), rew_mean=float(D['rew'][m].mean()), rew_std=float(D['rew'][m].std()),
-                                        inv_abs_med=float(np.median(np.abs(D['inv_lots'][m]))),
-                                        nonflat_frac=float((np.abs(D['inv_lots'][m]) >= FLAT_LOTS).mean()),
-                                        A2_sat_hi=float((D['a2_raw'][m] > 1).mean()), A2_mean=float(np.clip(D['a2_raw'][m], 0, 1).mean()),
-                                        A1_nonflat_lt0=float((D['delta_raw'][m & (np.abs(D['inv_lots']) >= FLAT_LOTS)] < 0).mean()),
-                                        A1_nonflat_gt1=float((D['delta_raw'][m & (np.abs(D['inv_lots']) >= FLAT_LOTS)] > 1).mean()))
-    json.dump(stats, open(a.out.replace('.npz', '_stats.json'), 'w'), indent=1)
-    print(json.dumps(stats, indent=1))
+    json.dump(dict(days=a.days, variant=a.variant, chunk_len=a.chunk_len, n_rows=int(len(D['real'])), n_decisions=int(D['real'].sum()),
+                   n_chunks=int(D['timeouts'].sum()), n_inv_excluded=int(sum(s['n_inv_excluded'] for _, s in res.values())),
+                   n_ticks_candidates=int(sum(s['n_ticks'] for _, s in res.values()))), open(a.out.replace('.npz', '_meta.json'), 'w'), indent=1)
 
 
 if __name__ == '__main__':
